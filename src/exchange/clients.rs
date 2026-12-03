@@ -10,98 +10,61 @@ use super::error::ExchangeError;
 use super::helper::{join_url, orderbook_path};
 use super::market_data::MarketData;
 
-pub struct NobitexClient {
+pub struct ExchangeClient {
+    name: ExchangeName,
     base_url: String,
 }
 
-impl NobitexClient {
-    pub fn from_settings(settings: &Settings) -> Self {
+impl ExchangeClient {
+    pub fn from_settings(name: ExchangeName, settings: &Settings) -> Self {
         Self {
-            base_url: settings.exchanges.nobitex.clone(),
+            name,
+            base_url: settings.exchanges.url(name).to_string(),
         }
     }
 }
 
-impl MarketData for NobitexClient {
+impl MarketData for ExchangeClient {
     async fn get_order_book(
         &self,
         client: &reqwest::Client,
         market: &Market,
     ) -> Result<OrderBook, ExchangeError> {
-        let url = join_url(&self.base_url, &orderbook_path(ExchangeName::Nobitex, market));
-        let body: NobitexOrderBookResponse = client.get(url).send().await?.error_for_status()?.json().await?;
+        let url = join_url(&self.base_url, &orderbook_path(self.name, market));
+        let response = client.get(url).send().await?.error_for_status()?;
 
-        if body.status != "ok" {
-            return Err(ExchangeError::Api(format!("nobitex status: {}", body.status)));
+        match self.name {
+            ExchangeName::Nobitex => {
+                let body: NobitexOrderBookResponse = response.json().await?;
+                if body.status != "ok" {
+                    return Err(ExchangeError::Api(format!("nobitex status: {}", body.status)));
+                }
+                Ok(OrderBook {
+                    market: market.clone(),
+                    bids: parse_string_levels(&body.bids)?,
+                    asks: parse_string_levels(&body.asks)?,
+                })
+            }
+            ExchangeName::Wallex => {
+                let body: WallexDepthResponse = response.json().await?;
+                if !body.success {
+                    return Err(ExchangeError::Api("wallex request failed".into()));
+                }
+                Ok(OrderBook {
+                    market: market.clone(),
+                    bids: parse_wallex_levels(&body.result.bid)?,
+                    asks: parse_wallex_levels(&body.result.ask)?,
+                })
+            }
+            ExchangeName::Bitpin => {
+                let body: BitpinOrderBookResponse = response.json().await?;
+                Ok(OrderBook {
+                    market: market.clone(),
+                    bids: parse_string_levels(&body.bids)?,
+                    asks: parse_string_levels(&body.asks)?,
+                })
+            }
         }
-
-        Ok(OrderBook {
-            market: market.clone(),
-            bids: parse_string_levels(&body.bids)?,
-            asks: parse_string_levels(&body.asks)?,
-        })
-    }
-}
-
-pub struct WallexClient {
-    base_url: String,
-}
-
-impl WallexClient {
-    pub fn from_settings(settings: &Settings) -> Self {
-        Self {
-            base_url: settings.exchanges.wallex.clone(),
-        }
-    }
-}
-
-impl MarketData for WallexClient {
-    async fn get_order_book(
-        &self,
-        client: &reqwest::Client,
-        market: &Market,
-    ) -> Result<OrderBook, ExchangeError> {
-        let url: String = join_url(&self.base_url, &orderbook_path(ExchangeName::Wallex, market));
-        let body: WallexDepthResponse = client.get(url).send().await?.error_for_status()?.json().await?;
-
-        if !body.success {
-            return Err(ExchangeError::Api("wallex request failed".into()));
-        }
-
-        Ok(OrderBook {
-            market: market.clone(),
-            bids: parse_wallex_levels(&body.result.bid)?,
-            asks: parse_wallex_levels(&body.result.ask)?,
-        })
-    }
-}
-
-pub struct BitpinClient {
-    base_url: String,
-}
-
-impl BitpinClient {
-    pub fn from_settings(settings: &Settings) -> Self {
-        Self {
-            base_url: settings.exchanges.bitpin.clone(),
-        }
-    }
-}
-
-impl MarketData for BitpinClient {
-    async fn get_order_book(
-        &self,
-        client: &reqwest::Client,
-        market: &Market,
-    ) -> Result<OrderBook, ExchangeError> {
-        let url = join_url(&self.base_url, &orderbook_path(ExchangeName::Bitpin, market));
-        let body: BitpinOrderBookResponse = client.get(url).send().await?.error_for_status()?.json().await?;
-
-        Ok(OrderBook {
-            market: market.clone(),
-            bids: parse_string_levels(&body.bids)?,
-            asks: parse_string_levels(&body.asks)?,
-        })
     }
 }
 

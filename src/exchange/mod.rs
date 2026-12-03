@@ -5,6 +5,6 @@ mod error;
 mod helper;
 mod market_data;
 
-pub use clients::{BitpinClient, NobitexClient, WallexClient};
+pub use clients::ExchangeClient;
 pub use error::ExchangeError;
 pub use market_data::MarketData;

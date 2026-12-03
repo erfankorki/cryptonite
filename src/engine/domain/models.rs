@@ -3,7 +3,7 @@
 use rust_decimal::Decimal;
 use uuid::{Uuid};
 
-#[derive(PartialEq, Eq, Copy, Clone)]
+#[derive(Debug, PartialEq, Eq, Hash, Copy, Clone)]
 pub enum ExchangeName {
     Nobitex,
     Wallex,

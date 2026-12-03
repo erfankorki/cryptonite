@@ -4,20 +4,26 @@ mod engine;
 mod exchange;
 mod ui;
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use config::Settings;
-use engine::domain::models::{Coin, Market, OrderBook};
-use exchange::{BitpinClient, ExchangeError, MarketData, NobitexClient, WallexClient};
+use engine::domain::models::{Coin, ExchangeName, Market, OrderBook};
+use exchange::{ExchangeClient, ExchangeError, MarketData};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let settings = Settings::load()?;
     let client = reqwest::Client::new();
 
-    let nobitex_client = NobitexClient::from_settings(&settings);
-    let wallex_client = WallexClient::from_settings(&settings);
-    let bitpin_client = BitpinClient::from_settings(&settings);
+    let clients: HashMap<ExchangeName, ExchangeClient> = [
+        ExchangeName::Nobitex,
+        ExchangeName::Wallex,
+        ExchangeName::Bitpin,
+    ]
+    .into_iter()
+    .map(|name| (name, ExchangeClient::from_settings(name, &settings)))
+    .collect();
 
     let market = Market {
         base: Coin {
@@ -29,9 +35,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     loop {
-        log_order_book("nobitex", nobitex_client.get_order_book(&client, &market).await);
-        log_order_book("wallex", wallex_client.get_order_book(&client, &market).await);
-        log_order_book("bitpin", bitpin_client.get_order_book(&client, &market).await);
+        for (name, exchange) in &clients {
+            log_order_book(&format!("{name:?}"), exchange.get_order_book(&client, &market).await);
+        }
         tokio::time::sleep(Duration::from_secs(3)).await;
     }
 }
