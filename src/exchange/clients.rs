@@ -52,8 +52,8 @@ impl MarketData for ExchangeClient {
                 }
                 Ok(OrderBook {
                     market: market.clone(),
-                    bids: parse_wallex_levels(&body.result.bid)?,
-                    asks: parse_wallex_levels(&body.result.ask)?,
+                    bids: parse_wallex_levels(&body.result.bid),
+                    asks: parse_wallex_levels(&body.result.ask),
                 })
             }
             ExchangeName::Bitpin => {
@@ -80,14 +80,12 @@ fn parse_string_levels(levels: &[[String; 2]]) -> Result<Vec<OrderBookItem>, Exc
         .collect()
 }
 
-fn parse_wallex_levels(levels: &[WallexLevel]) -> Result<Vec<OrderBookItem>, ExchangeError> {
+fn parse_wallex_levels(levels: &[WallexLevel]) -> Vec<OrderBookItem> {
     levels
         .iter()
-        .map(|level| {
-            Ok(OrderBookItem {
-                price: Decimal::from(level.price),
-                quantity: Decimal::try_from(level.quantity)?,
-            })
+        .map(|level| OrderBookItem {
+            price: level.price,
+            quantity: level.quantity,
         })
         .collect()
 }
@@ -113,8 +111,8 @@ struct WallexDepthResult {
 
 #[derive(Debug, Deserialize)]
 struct WallexLevel {
-    price: u64,
-    quantity: f64,
+    price: Decimal,
+    quantity: Decimal,
 }
 
 #[derive(Debug, Deserialize)]

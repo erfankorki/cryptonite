@@ -1,0 +1,14 @@
+[package]
+name = "cryptonite-tui"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+nsh-core = "0.8"
+cryptonite = { path = "../.." }
+tokio = { version = "1", features = ["rt", "time", "sync", "macros", "net"] }
+reqwest = { version = "0.13", features = ["json"] }
+rust_decimal = "1.43"
+
+# Builds on its own, apart from the cryptonite package.
+[workspace]

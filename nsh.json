@@ -1,0 +1,9 @@
+{
+  "name": "cryptonite",
+  "id": "dev.cryptonite.terminal",
+  "version": "0.1.0",
+  "build": 1,
+  "dependencies": {
+    "cryptonite-tui": { "path": "ext/cryptonite-tui" }
+  }
+}

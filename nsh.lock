@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "packages": [
+    {
+      "name": "cryptonite-tui",
+      "version": "0.1.0",
+      "path": "ext/cryptonite-tui",
+      "module": "cryptonite-tui"
+    }
+  ]
+}

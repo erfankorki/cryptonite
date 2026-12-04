@@ -10,6 +10,10 @@ pub enum ExchangeName {
     Bitpin,
 }
 
+impl ExchangeName {
+    pub const ALL: [ExchangeName; 3] = [Self::Nobitex, Self::Wallex, Self::Bitpin];
+}
+
 pub struct Exchange {
     pub name: ExchangeName,
 }

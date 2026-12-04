@@ -31,18 +31,9 @@ impl Settings {
     pub fn load() -> Result<Self, ConfigError> {
         let _ = dotenvy::from_filename(".env.local");
 
-        let mut builder = Config::builder().add_source(File::with_name("config").required(true));
-
-        for (key, var) in [
-            ("exchanges.nobitex", "NOBITEX_BASE_URL"),
-            ("exchanges.wallex", "WALLEX_BASE_URL"),
-            ("exchanges.bitpin", "BITPIN_BASE_URL"),
-        ] {
-            if let Ok(value) = std::env::var(var) {
-                builder = builder.set_override(key, value)?;
-            }
-        }
-
-        builder.build()?.try_deserialize()
+        Config::builder()
+            .add_source(File::with_name("config").required(true))
+            .build()?
+            .try_deserialize()
     }
 }
