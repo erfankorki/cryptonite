@@ -1,4 +1,4 @@
-/target
+target/
 .env.local
 node_modules
 .nsh/
