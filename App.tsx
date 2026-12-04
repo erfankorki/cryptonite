@@ -1,7 +1,7 @@
 import { mount, resource, Text, View, type JSX } from "nsh";
 import { Window } from "nsh/desktop";
 import { Feed } from "cryptonite-tui";
-import { OrderBook } from "./src/OrderBook";
+import { OrderBook } from "./src/ui/OrderBook";
 
 function Pane(props: { title: string; children?: JSX.Element }) {
   return (

@@ -2,7 +2,7 @@ import { signal, Text, View, type Accessor } from "nsh";
 import { Select, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "nsh/base";
 import { Feed, type Level, type OrderBooks } from "cryptonite-tui";
 
-import { formatNumber } from "./util/number";
+import { formatNumber } from "../util/number";
 
 function LevelRow(props: { level: Accessor<Level>; tone: string }) {
   return (
