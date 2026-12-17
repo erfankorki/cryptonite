@@ -1,6 +1,7 @@
 //! Application configuration loaded via the `config` crate.
 
 use config::{Config, ConfigError, File};
+use rust_decimal::Decimal;
 use serde::Deserialize;
 
 use crate::engine::domain::models::ExchangeName;
@@ -8,6 +9,7 @@ use crate::engine::domain::models::ExchangeName;
 #[derive(Debug, Clone, Deserialize)]
 pub struct Settings {
     pub exchanges: ExchangeUrls,
+    pub trade_fees: TradeFees,
     #[serde(default)]
     pub auth: ExchangeAuth,
 }
@@ -51,6 +53,24 @@ impl ExchangeUrls {
             ExchangeName::Nobitex => &self.nobitex,
             ExchangeName::Wallex => &self.wallex,
             ExchangeName::Bitpin => &self.bitpin,
+        }
+    }
+}
+
+/// Percent points (`0.35` is 0.35%). Ceiling assumed when judging an arbitrage leg.
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub struct TradeFees {
+    pub nobitex: Decimal,
+    pub wallex: Decimal,
+    pub bitpin: Decimal,
+}
+
+impl TradeFees {
+    pub fn fee(&self, name: ExchangeName) -> Decimal {
+        match name {
+            ExchangeName::Nobitex => self.nobitex,
+            ExchangeName::Wallex => self.wallex,
+            ExchangeName::Bitpin => self.bitpin,
         }
     }
 }

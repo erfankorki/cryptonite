@@ -2,3 +2,9 @@
 nobitex = "https://apiv2.nobitex.ir/"
 wallex = "https://api.wallex.ir/"
 bitpin = "https://api.bitpin.ir/"
+
+# Percent. Ceiling used when judging whether an arbitrage leg clears fees.
+[trade_fees]
+nobitex = 0.1
+wallex = 0.3
+bitpin = 0.35
