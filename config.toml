@@ -1,3 +1,6 @@
+# Books and opportunities still update. No orders are sent.
+dryrun = false
+
 [exchanges]
 nobitex = "https://apiv2.nobitex.ir/"
 wallex = "https://api.wallex.ir/"

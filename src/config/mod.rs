@@ -11,6 +11,9 @@ pub struct Settings {
     pub exchanges: ExchangeUrls,
     pub trade_fees: TradeFees,
     pub arbitrage: Arbitrage,
+    /// When true, books and opportunities still update and no orders are sent.
+    #[serde(default)]
+    pub dryrun: bool,
     #[serde(default)]
     pub auth: ExchangeAuth,
 }

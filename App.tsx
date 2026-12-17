@@ -36,7 +36,7 @@ mount(() => {
         <Pane title="Executions">
           <Executions rows={() => executions()?.()} charges={() => charges()?.()} />
         </Pane>
-        <Pane title="Other">
+        <Pane title="">
           <If when={feed()} else={<Text>{feed.error() ? String(feed.error()) : "Loading…"}</Text>}>
             {(board) => <Opportunities board={board()} />}
           </If>

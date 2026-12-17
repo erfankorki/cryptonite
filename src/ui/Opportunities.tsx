@@ -1,4 +1,4 @@
-import { Text, View, type Accessor } from "nsh";
+import { Scroll, Text, View, type Accessor } from "nsh";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "nsh/base";
 import { type Opportunity, type OrderBooks } from "cryptonite-tui";
 
@@ -34,7 +34,7 @@ export function Opportunities(props: { board: Accessor<OrderBooks> }) {
   return (
     <View class="flex-1 gap-2">
       <Text class="font-bold">Opportunities</Text>
-      <View>
+      <View class="flex-1">
         <TableHeader>
           <TableRow class="border-l border-r border-t border-b">
             <TableHead class="flex-1 border-r px-2">
@@ -57,13 +57,15 @@ export function Opportunities(props: { board: Accessor<OrderBooks> }) {
             </TableHead>
           </TableRow>
         </TableHeader>
-        <Table class="border-l border-r">
-          <TableBody>
-            <Each of={props.board().opportunities} key="index">
-              {(row) => <OpportunityRow row={row} />}
-            </Each>
-          </TableBody>
-        </Table>
+        <Scroll class="flex-1">
+          <Table class="border-l border-r">
+            <TableBody>
+              <Each of={props.board().opportunities} key="index">
+                {(row) => <OpportunityRow row={row} />}
+              </Each>
+            </TableBody>
+          </Table>
+        </Scroll>
       </View>
     </View>
   );

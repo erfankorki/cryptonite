@@ -1,4 +1,4 @@
-//! Spot limit orders. A leg rests at most five seconds, then it is cancelled
+//! Spot limit orders. A leg rests at most twenty seconds, then it is cancelled
 //! until the venue reports it finished.
 
 use std::collections::HashMap;
@@ -20,7 +20,7 @@ use super::clients::{nobitex_signature, unix_secs, ExchangeClient};
 use super::error::ExchangeError;
 use super::helper::{join_url, market_param};
 
-const FILL_WINDOW: Duration = Duration::from_secs(5);
+const FILL_WINDOW: Duration = Duration::from_secs(20);
 const POLL_EVERY: Duration = Duration::from_millis(400);
 
 pub trait Trade {
@@ -77,7 +77,7 @@ impl Steps {
     }
 }
 
-/// Place both limits, then cancel whatever is still open five seconds after
+/// Place both limits, then cancel whatever is still open twenty seconds after
 /// the first accept. `updates` receives the two legs whenever either changes.
 pub async fn run_attempt(
     http: &reqwest::Client,

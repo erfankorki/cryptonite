@@ -23,7 +23,7 @@ pub struct WalletUpdate {
 }
 
 const POLL_EVERY: Duration = Duration::from_secs(2);
-const WALLET_POLL_EVERY: Duration = Duration::from_secs(5);
+const WALLET_POLL_EVERY: Duration = Duration::from_secs(10);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub struct Boards {
@@ -67,15 +67,17 @@ pub fn start(
                     .timeout(REQUEST_TIMEOUT)
                     .build()
                     .expect("cryptonite http client");
-                let trade_settings = settings.clone();
-                let trade_client = client.clone();
-                tokio::spawn(supervise(
-                    trade_settings,
-                    trade_client,
-                    intent_rx,
-                    dismiss_rx,
-                    board_tx,
-                ));
+                if !settings.dryrun {
+                    let trade_settings = settings.clone();
+                    let trade_client = client.clone();
+                    tokio::spawn(supervise(
+                        trade_settings,
+                        trade_client,
+                        intent_rx,
+                        dismiss_rx,
+                        board_tx,
+                    ));
+                }
                 for name in ExchangeName::ALL {
                     let wallet_tx = wallet_tx.clone();
                     let client = client.clone();
@@ -211,8 +213,6 @@ async fn supervise(
                     &venues,
                     &http,
                     &steps,
-                    &mut notices,
-                    &mut muted,
                     &mut in_flight,
                     &notes_tx,
                 ).await;
@@ -242,8 +242,6 @@ async fn consider(
     venues: &Venues,
     http: &reqwest::Client,
     steps: &Steps,
-    notices: &mut Vec<Notice>,
-    muted: &mut Vec<Mute>,
     in_flight: &mut HashMap<PairKey, AttemptId>,
     notes: &mpsc::Sender<Note>,
 ) {
@@ -257,51 +255,9 @@ async fn consider(
         chosen.push((key, leg.clone()));
     }
 
-    let mut needed = HashSet::new();
-    for (_, leg) in &chosen {
-        needed.insert(leg.buy);
-        needed.insert(leg.sell);
-    }
-    let mut wallets = HashMap::new();
-    let mut failed = HashSet::new();
-    for name in needed {
-        // ponytail: Nobitex allows 20 wallet reads a minute and the panel already
-        // polls every 5s. A rejected read skips the trade. Upgrade: reuse a snapshot
-        // younger than a second instead of reading again.
-        match venues.get(name).get_wallet_data(http).await {
-            Ok(wallet) => {
-                wallets.insert(name, wallet);
-            }
-            Err(_) => {
-                failed.insert(name);
-            }
-        }
-    }
-    muted.retain(|mute| {
-        wallets.get(&mute.exchange).is_none_or(|wallet| {
-            execute::coin_free(wallet, &mute.coin) == mute.balance
-        })
-    });
-
-    let mut next = Vec::new();
     for (key, leg) in chosen {
-        if failed.contains(&leg.buy) || failed.contains(&leg.sell) {
-            continue;
-        }
-        let sell = wallets.get(&leg.sell).expect("read or failed");
-        let buy = wallets.get(&leg.buy).expect("read or failed");
-        let sized = execute::size_leg(
-            &leg,
-            &intent.market,
-            execute::coin_free(sell, &intent.market.base.symbol),
-            execute::coin_free(buy, &intent.market.quote.symbol),
-        );
-        if sized.amount <= rust_decimal::Decimal::ZERO {
-            push_notices(&sized.empty, &wallets, muted, &mut next);
-            continue;
-        }
         let amount = execute::fit(
-            sized.amount,
+            leg.amount,
             leg.ask,
             leg.bid,
             steps.get(leg.buy, &intent.market),
@@ -333,37 +289,10 @@ async fn consider(
             let _ = notes.send(Note::Finished { key, attempt }).await;
         });
     }
-    *notices = next;
 }
 
 fn uuid_now() -> AttemptId {
     AttemptId::now_v7()
-}
-
-fn push_notices(
-    empty: &[(ExchangeName, String)],
-    wallets: &HashMap<ExchangeName, Wallet>,
-    muted: &[Mute],
-    notices: &mut Vec<Notice>,
-) {
-    for (exchange, coin) in empty {
-        let Some(wallet) = wallets.get(exchange) else {
-            continue;
-        };
-        let balance = execute::coin_free(wallet, coin);
-        let hidden = muted.iter().any(|mute| {
-            mute.exchange == *exchange && mute.coin == *coin && mute.balance == balance
-        });
-        let listed = notices.iter().any(|notice| notice.exchange == *exchange && notice.coin == *coin);
-        if hidden || listed {
-            continue;
-        }
-        notices.push(Notice {
-            exchange: *exchange,
-            coin: coin.clone(),
-            balance,
-        });
-    }
 }
 
 fn dismiss_notice(dismiss: &Dismiss, notices: &mut Vec<Notice>, muted: &mut Vec<Mute>) {

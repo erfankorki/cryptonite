@@ -1,4 +1,4 @@
-import { effect, signal, Text, View, type Accessor } from "nsh";
+import { effect, Scroll, signal, Text, View, type Accessor } from "nsh";
 import { AlertDialog, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "nsh/base";
 import { Feed, type ChargeList, type ExecutionList, type ExecutionRow } from "cryptonite-tui";
 
@@ -64,35 +64,41 @@ export function Executions(props: {
     <View class="flex-1">
       <If when={props.rows()} else={<Text>Loading…</Text>}>
         {(list) => (
-          <Table class="border-l border-r border-t">
-            <TableHeader>
-              <TableRow class="border-b">
-                <TableHead class="flex-1 border-r px-2">
-                  <Text class="flex-1">Time</Text>
-                </TableHead>
-                <TableHead class="flex-1 border-r px-2">
-                  <Text class="flex-1">Exchange</Text>
-                </TableHead>
-                <TableHead class="flex-1 border-r px-2">
-                  <Text class="flex-1">Side</Text>
-                </TableHead>
-                <TableHead class="flex-1 border-r px-2">
-                  <Text class="flex-1 text-right">Amount</Text>
-                </TableHead>
-                <TableHead class="flex-1 border-r px-2">
-                  <Text class="flex-1 text-right">Price</Text>
-                </TableHead>
-                <TableHead class="flex-1 px-2">
-                  <Text class="flex-1">Status</Text>
-                </TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              <Each of={list().rows} key="index">
-                {(row) => <ExecutionLine row={row} />}
-              </Each>
-            </TableBody>
-          </Table>
+          <View class="flex-1">
+            <Table class="border-l border-r border-t">
+              <TableHeader>
+                <TableRow class="border-b">
+                  <TableHead class="flex-1 border-r px-2">
+                    <Text class="flex-1">Time</Text>
+                  </TableHead>
+                  <TableHead class="flex-1 border-r px-2">
+                    <Text class="flex-1">Exchange</Text>
+                  </TableHead>
+                  <TableHead class="flex-1 border-r px-2">
+                    <Text class="flex-1">Side</Text>
+                  </TableHead>
+                  <TableHead class="flex-1 border-r px-2">
+                    <Text class="flex-1 text-right">Amount</Text>
+                  </TableHead>
+                  <TableHead class="flex-1 border-r px-2">
+                    <Text class="flex-1 text-right">Price</Text>
+                  </TableHead>
+                  <TableHead class="flex-1 px-2">
+                    <Text class="flex-1">Status</Text>
+                  </TableHead>
+                </TableRow>
+              </TableHeader>
+            </Table>
+            <Scroll class="flex-1">
+              <Table class="border-l border-r">
+                <TableBody>
+                  <Each of={list().rows} key="index">
+                    {(row) => <ExecutionLine row={row} />}
+                  </Each>
+                </TableBody>
+              </Table>
+            </Scroll>
+          </View>
         )}
       </If>
     </View>
