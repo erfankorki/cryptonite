@@ -18,8 +18,16 @@ pub struct Exchange {
     pub name: ExchangeName,
 }
 
+#[derive(Debug, Clone)]
+pub struct WalletBalance {
+    pub coin: Coin,
+    pub amount: Decimal,
+}
+
+#[derive(Debug, Clone)]
 pub struct Wallet {
     pub exchange: ExchangeName,
+    pub balances: Vec<WalletBalance>,
 }
 
 #[derive(PartialEq, Eq)]

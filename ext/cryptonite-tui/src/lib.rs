@@ -7,7 +7,7 @@ use cryptonite::engine::domain::models::{Coin, Market};
 use nsh_core::prelude::*;
 use tokio::sync::watch;
 
-pub use view::{Book, Level, OrderBooks, Status};
+pub use view::{Book, ExchangeWallet, Level, OrderBooks, Status, WalletRow, Wallets};
 
 type MarketSelection = watch::Sender<Arc<Market>>;
 
@@ -19,6 +19,11 @@ impl Feed {
     pub fn order_books(_cx: &mut ModuleCx) -> Result<Signal<OrderBooks>, String> {
         ensure_feed()?;
         Ok(global::<OrderBooks>())
+    }
+
+    pub fn wallets(_cx: &mut ModuleCx) -> Result<Signal<Wallets>, String> {
+        ensure_feed()?;
+        Ok(global::<Wallets>())
     }
 
     pub fn select_base(base: String, _cx: &mut ModuleCx) -> Result<(), String> {
@@ -44,7 +49,8 @@ fn ensure_feed() -> Result<MarketSelection, String> {
 
     let settings = cryptonite::config::Settings::load().map_err(|err| err.to_string())?;
     let (selection, receiver) = watch::channel(market(view::DEFAULT_BASE.into()));
-    let mut updates = feed::start(settings, receiver).map_err(|err| err.to_string())?;
+    let (mut updates, mut wallet_updates) =
+        feed::start(settings, receiver).map_err(|err| err.to_string())?;
     let current = selection.clone();
     let board = global::<OrderBooks>();
     spawn(async move {
@@ -60,6 +66,13 @@ fn ensure_feed() -> Result<MarketSelection, String> {
             }
             let index = view::slot(name);
             board.update(|board| board.books[index] = view::project(name, &result));
+        }
+    });
+    let wallets = global::<Wallets>();
+    spawn(async move {
+        while let Some(feed::WalletUpdate { name, result }) = wallet_updates.recv().await {
+            let index = view::slot(name);
+            wallets.update(|wallets| wallets.wallets[index] = view::project_wallet(name, &result));
         }
     });
 

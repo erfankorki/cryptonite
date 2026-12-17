@@ -8,6 +8,34 @@ use crate::engine::domain::models::ExchangeName;
 #[derive(Debug, Clone, Deserialize)]
 pub struct Settings {
     pub exchanges: ExchangeUrls,
+    #[serde(default)]
+    pub auth: ExchangeAuth,
+}
+
+/// Secrets from `.env.local`. Empty when that variable is unset.
+#[derive(Clone, Default, Deserialize)]
+pub struct ExchangeAuth {
+    pub nobitex_api_key: String,
+    pub nobitex_private_key: String,
+    pub wallex_api_key: String,
+    pub bitpin_api_key: String,
+    pub bitpin_secret_key: String,
+}
+
+impl std::fmt::Debug for ExchangeAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExchangeAuth")
+            .field("nobitex_api_key", &presence(&self.nobitex_api_key))
+            .field("nobitex_private_key", &presence(&self.nobitex_private_key))
+            .field("wallex_api_key", &presence(&self.wallex_api_key))
+            .field("bitpin_api_key", &presence(&self.bitpin_api_key))
+            .field("bitpin_secret_key", &presence(&self.bitpin_secret_key))
+            .finish()
+    }
+}
+
+fn presence(value: &str) -> &'static str {
+    if value.is_empty() { "empty" } else { "set" }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -31,9 +59,27 @@ impl Settings {
     pub fn load() -> Result<Self, ConfigError> {
         let _ = dotenvy::from_filename(".env.local");
 
-        Config::builder()
+        let mut settings: Settings = Config::builder()
             .add_source(File::with_name("config").required(true))
             .build()?
-            .try_deserialize()
+            .try_deserialize()?;
+        settings.auth = ExchangeAuth::from_env();
+        Ok(settings)
     }
+}
+
+impl ExchangeAuth {
+    fn from_env() -> Self {
+        Self {
+            nobitex_api_key: env("NOBITEX_API_KEY"),
+            nobitex_private_key: env("NOBITEX_PRIVATE_KEY"),
+            wallex_api_key: env("WALLEX_API_KEY"),
+            bitpin_api_key: env("BITPIN_API_KEY"),
+            bitpin_secret_key: env("BITPIN_SECRET_KEY"),
+        }
+    }
+}
+
+fn env(name: &str) -> String {
+    std::env::var(name).unwrap_or_default()
 }

@@ -1,4 +1,4 @@
-use cryptonite::engine::domain::models::{ExchangeName, OrderBook, OrderBookItem};
+use cryptonite::engine::domain::models::{ExchangeName, OrderBook, OrderBookItem, Wallet};
 use cryptonite::exchange::ExchangeError;
 use nsh_core::prelude::*;
 
@@ -8,7 +8,7 @@ pub const DEFAULT_BASE: &str = "BTC";
 const BASE_CURRENCIES: &[&str] = &[DEFAULT_BASE, "ETH", "DOGE", "TRX", "ADA", "LTC", "XRP"];
 pub const QUOTE: &str = "USDT";
 
-/// No book yet, a book ready to draw, or the last fetch failed.
+/// No fetch yet, rows ready to draw, or the last fetch failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PropEnum)]
 pub enum Status {
     /// No fetch for this exchange has finished.
@@ -46,6 +46,36 @@ pub struct OrderBooks {
     pub books: Vec<Book>,
 }
 
+/// One currency's balance. `amount` is decimal text.
+#[derive(Clone, Debug, PartialEq, JsObject)]
+pub struct WalletRow {
+    pub currency: String,
+    pub amount: String,
+}
+
+/// One exchange's latest balances, ready to display.
+#[derive(Clone, Debug, PartialEq, JsObject)]
+pub struct ExchangeWallet {
+    pub exchange: String,
+    pub title: String,
+    pub status: Status,
+    pub error: Option<String>,
+    pub rows: Vec<WalletRow>,
+}
+
+#[derive(Clone, Debug, PartialEq, JsObject)]
+pub struct Wallets {
+    pub wallets: Vec<ExchangeWallet>,
+}
+
+impl Default for Wallets {
+    fn default() -> Self {
+        Self {
+            wallets: initial_wallets(),
+        }
+    }
+}
+
 impl Default for OrderBooks {
     fn default() -> Self {
         Self {
@@ -62,6 +92,10 @@ impl Default for OrderBooks {
 
 pub fn initial() -> Vec<Book> {
     ExchangeName::ALL.into_iter().map(pending).collect()
+}
+
+pub fn initial_wallets() -> Vec<ExchangeWallet> {
+    ExchangeName::ALL.into_iter().map(pending_wallet).collect()
 }
 
 pub fn slot(name: ExchangeName) -> usize {
@@ -93,6 +127,38 @@ pub fn project(name: ExchangeName, result: &Result<OrderBook, ExchangeError>) ->
     }
 }
 
+pub fn project_wallet(name: ExchangeName, result: &Result<Wallet, ExchangeError>) -> ExchangeWallet {
+    let label = format!("{name:?}");
+    match result {
+        Err(err) => ExchangeWallet {
+            exchange: label.clone(),
+            title: label,
+            status: Status::Failed,
+            error: Some(err.to_string()),
+            rows: Vec::new(),
+        },
+        Ok(wallet) => ExchangeWallet {
+            exchange: label.clone(),
+            title: label,
+            status: Status::Ready,
+            error: None,
+            rows: BASE_CURRENCIES
+                .iter()
+                .chain(std::iter::once(&QUOTE))
+                .map(|symbol| WalletRow {
+                    currency: (*symbol).into(),
+                    amount: wallet
+                        .balances
+                        .iter()
+                        .find(|balance| balance.coin.symbol.eq_ignore_ascii_case(symbol))
+                        .map(|balance| balance.amount.normalize().to_string())
+                        .unwrap_or_else(|| "0".into()),
+                })
+                .collect(),
+        },
+    }
+}
+
 fn pending(name: ExchangeName) -> Book {
     let label = format!("{name:?}");
     Book {
@@ -102,6 +168,17 @@ fn pending(name: ExchangeName) -> Book {
         error: None,
         asks: Vec::new(),
         bids: Vec::new(),
+    }
+}
+
+fn pending_wallet(name: ExchangeName) -> ExchangeWallet {
+    let label = format!("{name:?}");
+    ExchangeWallet {
+        exchange: label.clone(),
+        title: label,
+        status: Status::Pending,
+        error: None,
+        rows: Vec::new(),
     }
 }
 
