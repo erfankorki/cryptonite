@@ -1,6 +1,7 @@
 import { mount, resource, Text, View, type JSX } from "nsh";
 import { Window } from "nsh/desktop";
 import { Feed } from "cryptonite-tui";
+import { Executions, Opportunities } from "./src/ui/Opportunities";
 import { OrderBook } from "./src/ui/OrderBook";
 import { WalletPanel } from "./src/ui/Wallet";
 
@@ -29,8 +30,16 @@ mount(() => {
             {(board) => <WalletPanel wallets={board()} />}
           </If>
         </Pane>
-        <Pane title="Charts and reports" />
-        <Pane title="Other" />
+        <Pane title="Executions">
+          <If when={feed()} else={<Text>{feed.error() ? String(feed.error()) : "Loading…"}</Text>}>
+            {(board) => <Executions board={board()} />}
+          </If>
+        </Pane>
+        <Pane title="Other">
+          <If when={feed()} else={<Text>{feed.error() ? String(feed.error()) : "Loading…"}</Text>}>
+            {(board) => <Opportunities board={board()} />}
+          </If>
+        </Pane>
       </View>
     </Window>
   );

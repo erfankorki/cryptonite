@@ -10,6 +10,7 @@ use crate::engine::domain::models::ExchangeName;
 pub struct Settings {
     pub exchanges: ExchangeUrls,
     pub trade_fees: TradeFees,
+    pub arbitrage: Arbitrage,
     #[serde(default)]
     pub auth: ExchangeAuth,
 }
@@ -73,6 +74,11 @@ impl TradeFees {
             ExchangeName::Bitpin => self.bitpin,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub struct Arbitrage {
+    pub min_net_percent: Decimal,
 }
 
 impl Settings {

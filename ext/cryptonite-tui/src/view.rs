@@ -1,11 +1,15 @@
 use cryptonite::engine::domain::models::{ExchangeName, OrderBook, OrderBookItem, Wallet};
+use cryptonite::engine::Leg;
 use cryptonite::exchange::ExchangeError;
 use nsh_core::prelude::*;
 
 pub const DEPTH: usize = 10;
 pub const DEFAULT_BASE: &str = "BTC";
-// Nobitex's /v2/options topCurrencies, excluding the quote USDT and 1K_SHIB.
-const BASE_CURRENCIES: &[&str] = &[DEFAULT_BASE, "ETH", "DOGE", "TRX", "ADA", "LTC", "XRP"];
+// Nobitex's /v2/options topCurrencies, excluding the quote USDT and 1K_SHIB,
+// plus tokenized oil (USOON), silver (SLVON), and copper (COPXON).
+const BASE_CURRENCIES: &[&str] = &[
+    DEFAULT_BASE, "ETH", "DOGE", "TRX", "ADA", "LTC", "XRP", "USOON", "SLVON", "COPXON",
+];
 pub const QUOTE: &str = "USDT";
 
 /// No fetch yet, rows ready to draw, or the last fetch failed.
@@ -38,12 +42,24 @@ pub struct Book {
     pub bids: Vec<Level>,
 }
 
+/// One theoretical leg. Every number is decimal text.
+#[derive(Clone, Debug, PartialEq, JsObject)]
+pub struct Opportunity {
+    pub route: String,
+    pub amount: String,
+    pub ask: String,
+    pub bid: String,
+    pub net_percent: String,
+    pub gain: String,
+}
+
 #[derive(Clone, Debug, PartialEq, JsObject)]
 pub struct OrderBooks {
     pub base: String,
     pub quote: String,
     pub base_currencies: Vec<String>,
     pub books: Vec<Book>,
+    pub opportunities: Vec<Opportunity>,
 }
 
 /// One currency's balance. `amount` is decimal text.
@@ -86,6 +102,7 @@ impl Default for OrderBooks {
                 .map(|&symbol| symbol.into())
                 .collect(),
             books: initial(),
+            opportunities: Vec::new(),
         }
     }
 }
@@ -103,6 +120,23 @@ pub fn slot(name: ExchangeName) -> usize {
         .iter()
         .position(|exchange| *exchange == name)
         .expect("exchange is in ExchangeName::ALL")
+}
+
+pub fn project_opportunities(legs: &[Leg]) -> Vec<Opportunity> {
+    legs.iter()
+        .map(|leg| Opportunity {
+            route: format!("{:?} → {:?}", leg.buy, leg.sell),
+            amount: text(leg.amount),
+            ask: text(leg.ask),
+            bid: text(leg.bid),
+            net_percent: text(leg.net_percent),
+            gain: text(leg.gain),
+        })
+        .collect()
+}
+
+fn text(value: rust_decimal::Decimal) -> String {
+    value.normalize().to_string()
 }
 
 pub fn project(name: ExchangeName, result: &Result<OrderBook, ExchangeError>) -> Book {

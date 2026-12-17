@@ -8,3 +8,7 @@ bitpin = "https://api.bitpin.ir/"
 nobitex = 0.1
 wallex = 0.3
 bitpin = 0.35
+
+# Percent points, same units as trade_fees. A leg is shown when net >= this.
+[arbitrage]
+min_net_percent = 0.2
