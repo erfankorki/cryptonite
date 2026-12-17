@@ -1,4 +1,7 @@
-use cryptonite::engine::domain::models::{ExchangeName, OrderBook, OrderBookItem, Wallet};
+use cryptonite::engine::domain::models::{
+    ExchangeName, OrderBook, OrderBookItem, OrderSide, OrderStatus, Wallet,
+};
+use cryptonite::engine::execute::{ExecRow, Notice};
 use cryptonite::engine::Leg;
 use cryptonite::exchange::ExchangeError;
 use nsh_core::prelude::*;
@@ -84,6 +87,46 @@ pub struct Wallets {
     pub wallets: Vec<ExchangeWallet>,
 }
 
+/// One filled or resting leg.
+#[derive(Clone, Debug, PartialEq, JsObject)]
+pub struct ExecutionRow {
+    pub time: String,
+    pub exchange: String,
+    pub side: String,
+    pub amount: String,
+    pub price: String,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, PartialEq, JsObject)]
+pub struct ExecutionList {
+    pub rows: Vec<ExecutionRow>,
+}
+
+/// An empty wallet that blocked a pair.
+#[derive(Clone, Debug, PartialEq, JsObject)]
+pub struct ChargeNotice {
+    pub exchange: String,
+    pub coin: String,
+}
+
+#[derive(Clone, Debug, PartialEq, JsObject)]
+pub struct ChargeList {
+    pub notices: Vec<ChargeNotice>,
+}
+
+impl Default for ExecutionList {
+    fn default() -> Self {
+        Self { rows: Vec::new() }
+    }
+}
+
+impl Default for ChargeList {
+    fn default() -> Self {
+        Self { notices: Vec::new() }
+    }
+}
+
 impl Default for Wallets {
     fn default() -> Self {
         Self {
@@ -159,6 +202,39 @@ pub fn project(name: ExchangeName, result: &Result<OrderBook, ExchangeError>) ->
             bids: side(&book.bids, true),
         },
     }
+}
+
+pub fn project_executions(rows: &[ExecRow]) -> Vec<ExecutionRow> {
+    rows.iter()
+        .map(|row| ExecutionRow {
+            time: row.time.clone(),
+            exchange: format!("{:?}", row.exchange),
+            side: match row.side {
+                OrderSide::Buy => "Buy",
+                OrderSide::Sell => "Sell",
+            }
+            .into(),
+            amount: text(row.amount),
+            price: text(row.price),
+            status: match row.status {
+                OrderStatus::Open => "Open",
+                OrderStatus::Filled => "Filled",
+                OrderStatus::Partial => "Partial",
+                OrderStatus::Cancelled => "Cancelled",
+            }
+            .into(),
+        })
+        .collect()
+}
+
+pub fn project_notices(notices: &[Notice]) -> Vec<ChargeNotice> {
+    notices
+        .iter()
+        .map(|notice| ChargeNotice {
+            exchange: format!("{:?}", notice.exchange),
+            coin: notice.coin.clone(),
+        })
+        .collect()
 }
 
 pub fn project_wallet(name: ExchangeName, result: &Result<Wallet, ExchangeError>) -> ExchangeWallet {

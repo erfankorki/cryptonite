@@ -68,30 +68,3 @@ export function Opportunities(props: { board: Accessor<OrderBooks> }) {
     </View>
   );
 }
-
-export function Executions(props: { board: Accessor<OrderBooks> }) {
-  return (
-    <Table class="border-l border-r border-t">
-      <TableHeader>
-        <TableRow class="border-b">
-          <TableHead class="flex-1 border-r px-2">
-            <Text class="flex-1">Time</Text>
-          </TableHead>
-          <TableHead class="flex-1 border-r px-2">
-            <Text class="flex-1">Route</Text>
-          </TableHead>
-          <TableHead class="flex-1 border-r px-2">
-            <Text class="flex-1 text-right">Amount</Text>
-          </TableHead>
-          <TableHead class="flex-1 border-r px-2">
-            <Text class="flex-1 text-right">{`Gain (${props.board().quote})`}</Text>
-          </TableHead>
-          <TableHead class="flex-1 px-2">
-            <Text class="flex-1">Status</Text>
-          </TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody />
-    </Table>
-  );
-}

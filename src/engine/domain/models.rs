@@ -30,25 +30,33 @@ pub struct Wallet {
     pub balances: Vec<WalletBalance>,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OrderSide {
     Buy,
     Sell,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OrderStatus {
-    Ongoing,
+    Open,
     Filled,
+    Partial,
     Cancelled,
 }
 
+#[derive(Debug, Clone)]
 pub struct Order {
-    pub id: Uuid,
+    /// Shared by the two legs of one attempt.
+    pub attempt_id: Uuid,
+    /// The exchange's own id. Empty until the create call is accepted.
+    pub exchange_order_id: String,
+    /// 32 uppercase hex characters, safe for every venue's client id.
+    pub client_id: String,
     pub exchange: ExchangeName,
     pub market: Market,
     pub side: OrderSide,
     pub quantity: Decimal,
+    pub filled: Decimal,
     pub price: Decimal,
     pub status: OrderStatus,
 }

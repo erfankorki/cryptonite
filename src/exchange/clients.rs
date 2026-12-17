@@ -25,9 +25,9 @@ const NOBITEX_WALLETS_BODY: &str = r#"{"includeDepositAddresses":false}"#;
 const TOKEN_SKEW_SECS: i64 = 30;
 
 pub struct ExchangeClient {
-    name: ExchangeName,
-    base_url: String,
-    auth: ExchangeAuth,
+    pub(super) name: ExchangeName,
+    pub(super) base_url: String,
+    pub(super) auth: ExchangeAuth,
     bitpin: Mutex<Option<BitpinTokens>>,
 }
 
@@ -180,7 +180,11 @@ impl ExchangeClient {
         if body.status != "ok" {
             return Err(ExchangeError::Api(format!("nobitex status: {}", body.status)));
         }
-        Ok(self.wallet(body.wallets.into_iter().map(|row| (row.currency, row.balance))))
+        Ok(self.wallet(
+            body.wallets
+                .into_iter()
+                .map(|row| (row.currency, row.active_balance)),
+        ))
     }
 
     async fn wallex_wallets(&self, client: &reqwest::Client) -> Result<Wallet, ExchangeError> {
@@ -198,7 +202,8 @@ impl ExchangeClient {
             return Err(ExchangeError::Api("wallex request failed".into()));
         }
         Ok(self.wallet(body.result.balances.into_iter().map(|(symbol, asset)| {
-            (asset.asset.unwrap_or(symbol), asset.value)
+            let free = (asset.value - asset.locked).max(Decimal::ZERO);
+            (asset.asset.unwrap_or(symbol), free)
         })))
     }
 
@@ -222,11 +227,12 @@ impl ExchangeClient {
                 .service
                 .as_deref()
                 .is_none_or(|service| service.eq_ignore_ascii_case("main"));
-            main.then_some((row.asset, row.balance))
+            let free = (row.balance - row.frozen).max(Decimal::ZERO);
+            main.then_some((row.asset, free))
         })))
     }
 
-    async fn bitpin_access(&self, client: &reqwest::Client) -> Result<String, ExchangeError> {
+    pub(super) async fn bitpin_access(&self, client: &reqwest::Client) -> Result<String, ExchangeError> {
         if self.auth.bitpin_api_key.is_empty() || self.auth.bitpin_secret_key.is_empty() {
             return Err(ExchangeError::Api(
                 "missing BITPIN_API_KEY or BITPIN_SECRET_KEY".into(),
@@ -280,7 +286,7 @@ struct BitpinTokens {
     refresh_exp: i64,
 }
 
-fn nobitex_signature(
+pub(super) fn nobitex_signature(
     private_key: &str,
     timestamp: &str,
     method: &str,
@@ -302,7 +308,7 @@ fn decode_urlsafe(text: &str) -> Result<[u8; 32], ExchangeError> {
     })
 }
 
-fn unix_secs() -> u64 {
+pub(super) fn unix_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs())
@@ -413,6 +419,8 @@ struct BitpinRefreshResponse {
 struct BitpinWalletRow {
     asset: String,
     balance: Decimal,
+    #[serde(default)]
+    frozen: Decimal,
     service: Option<String>,
 }
 
@@ -425,7 +433,8 @@ struct NobitexWalletsResponse {
 #[derive(Deserialize)]
 struct NobitexWalletRow {
     currency: String,
-    balance: Decimal,
+    #[serde(rename = "activeBalance")]
+    active_balance: Decimal,
 }
 
 #[derive(Deserialize)]
@@ -443,4 +452,6 @@ struct WallexBalancesResult {
 struct WallexAsset {
     asset: Option<String>,
     value: Decimal,
+    #[serde(default)]
+    locked: Decimal,
 }

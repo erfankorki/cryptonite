@@ -17,9 +17,10 @@ thiserror = "2.0.20"
 config = "0.15.25"
 dotenvy = "0.15"
 serde = { version = "1", features = ["derive"] }
-chrono = { version = "0.4.45", features = ["serde"] }
+serde_json = "1"
+chrono = { version = "0.4.45", features = ["serde", "clock"] }
 diesel = { version = "2.3.12", features = ["postgres", "chrono", "uuid"] }
-uuid = { version = "1.26.0", features = ["v4", "serde"] }
+uuid = { version = "1.26.0", features = ["v4", "v7", "serde"] }
 reqwest = { version = "0.13.4", features = ["json"] }
 base64 = "0.22"
 ed25519-dalek = "2"

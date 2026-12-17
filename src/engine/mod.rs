@@ -5,6 +5,7 @@ use rust_decimal::Decimal;
 use crate::engine::domain::models::{ExchangeName, OrderBook, OrderBookItem};
 
 pub mod domain;
+pub mod execute;
 
 /// One venue's book. Age is ignored; a stale print is still priced.
 pub struct BookSnapshot<'a> {
