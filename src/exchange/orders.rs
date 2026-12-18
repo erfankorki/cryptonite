@@ -601,6 +601,14 @@ fn decimal_field(row: &Value, key: &str) -> Decimal {
     row.get(key).and_then(parse_decimal).unwrap_or(Decimal::ZERO)
 }
 
+fn u32_field(row: &Value, key: &str) -> Option<u32> {
+    let number = row.get(key)?;
+    let value = number
+        .as_u64()
+        .or_else(|| number.as_f64().map(|value| value as u64))?;
+    Some(value.min(18) as u32)
+}
+
 fn parse_decimal(value: &Value) -> Option<Decimal> {
     match value {
         Value::String(text) => Decimal::from_str(text).ok(),
@@ -631,6 +639,8 @@ async fn wallex_steps(client: &reqwest::Client, base: &str) -> Result<HashMap<St
             symbol.clone(),
             Step {
                 decimals: decimals.min(12) as u32,
+                tick: u32_field(row, "tickSize"),
+                quote_dp: u32_field(row, "quotePrecision"),
                 min_qty: row.get("minQty").and_then(parse_decimal).unwrap_or(Decimal::ZERO),
                 min_notional: row
                     .get("minNotional")
@@ -665,6 +675,8 @@ async fn bitpin_steps(client: &reqwest::Client, base: &str) -> Result<HashMap<St
             symbol.to_string(),
             Step {
                 decimals: decimals.min(12) as u32,
+                tick: None,
+                quote_dp: None,
                 min_qty: Decimal::ZERO,
                 min_notional: Decimal::ZERO,
             },

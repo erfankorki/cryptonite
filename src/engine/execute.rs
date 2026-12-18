@@ -1,5 +1,7 @@
 //! Decide which legs can be sent, and how large. Placement lives with the venues.
 
+use std::str::FromStr;
+
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
@@ -12,6 +14,10 @@ use super::Leg;
 #[derive(Debug, Clone, Copy)]
 pub struct Step {
     pub decimals: u32,
+    /// Price decimal places. `None` when the venue publishes none.
+    pub tick: Option<u32>,
+    /// Decimal places allowed on price × quantity. `None` skips that grid.
+    pub quote_dp: Option<u32>,
     pub min_qty: Decimal,
     pub min_notional: Decimal,
 }
@@ -117,7 +123,18 @@ pub fn size_leg(leg: &Leg, market: &Market, sell_base: Decimal, buy_quote: Decim
     }
 }
 
-/// Round down to the coarser published step. `None` when a published minimum rejects it.
+/// Price snapped onto the venue's tick. No tick leaves it unchanged.
+pub fn on_tick(price: Decimal, step: Option<Step>) -> Decimal {
+    match step.and_then(|step| step.tick) {
+        Some(tick) => trunc_places(price, tick),
+        None => price,
+    }
+}
+
+/// Round down to the coarser published step, then to a size whose notional
+/// fits every venue that published a quote precision. `None` when a minimum
+/// rejects it. Wallex cancels a toman order whose price × quantity is not a
+/// whole toman (`quotePrecision` 0).
 pub fn fit(
     amount: Decimal,
     ask: Decimal,
@@ -130,10 +147,18 @@ pub fn fit(
         (Some(places), None) | (None, Some(places)) => Some(places),
         (None, None) => None,
     };
-    let amount = match places {
+    let mut amount = match places {
         Some(places) => trunc_places(amount, places),
         None => amount,
     };
+    if let Some(places) = places {
+        let grid = fold_notional(1, ask, places, buy)?;
+        let grid = fold_notional(grid, bid, places, sell)?;
+        let unit = Decimal::from(10u64.pow(places.min(18)));
+        let step = Decimal::from_str(&grid.to_string()).ok()?;
+        let lots = (amount * unit / step).trunc();
+        amount = lots * step / unit;
+    }
     if amount <= Decimal::ZERO {
         return None;
     }
@@ -179,6 +204,57 @@ fn clears(amount: Decimal, price: Decimal, step: Step) -> bool {
 fn trunc_places(value: Decimal, places: u32) -> Decimal {
     let factor = Decimal::from(10u64.pow(places.min(18)));
     (value * factor).trunc() / factor
+}
+
+/// `ponytail:` the modulus is a u128. A price that does not fit skips the leg
+/// rather than sending a notional Wallex will cancel.
+fn fold_notional(grid: u128, price: Decimal, qty_dp: u32, step: Option<Step>) -> Option<u128> {
+    let Some(quote_dp) = step.and_then(|step| step.quote_dp) else {
+        return Some(grid);
+    };
+    lcm(grid, notional_lots(price, qty_dp, quote_dp)?)
+}
+
+fn notional_lots(price: Decimal, qty_dp: u32, quote_dp: u32) -> Option<u128> {
+    let price = price.normalize();
+    if price <= Decimal::ZERO {
+        return None;
+    }
+    let price_scale = price.scale();
+    let need = qty_dp as i32 + price_scale as i32 - quote_dp as i32;
+    if need <= 0 {
+        return Some(1);
+    }
+    if need > 18 || price_scale > 18 {
+        return None;
+    }
+    let modulus = 10u128.pow(need as u32);
+    let price_int = dec_u128(price * Decimal::from(10u64.pow(price_scale)))?;
+    Some(modulus / gcd(price_int, modulus))
+}
+
+fn dec_u128(value: Decimal) -> Option<u128> {
+    let value = value.normalize();
+    if value.scale() != 0 || value.is_sign_negative() {
+        return None;
+    }
+    u128::try_from(value.mantissa()).ok()
+}
+
+fn gcd(mut left: u128, mut right: u128) -> u128 {
+    while right != 0 {
+        let rest = left % right;
+        left = right;
+        right = rest;
+    }
+    left
+}
+
+fn lcm(left: u128, right: u128) -> Option<u128> {
+    if left == 0 || right == 0 {
+        return None;
+    }
+    left.checked_div(gcd(left, right))?.checked_mul(right)
 }
 
 fn rank(name: ExchangeName) -> u8 {

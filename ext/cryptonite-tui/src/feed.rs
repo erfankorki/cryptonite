@@ -255,14 +255,13 @@ async fn consider(
         chosen.push((key, leg.clone()));
     }
 
-    for (key, leg) in chosen {
-        let amount = execute::fit(
-            leg.amount,
-            leg.ask,
-            leg.bid,
-            steps.get(leg.buy, &intent.market),
-            steps.get(leg.sell, &intent.market),
-        );
+    for (key, mut leg) in chosen {
+        let buy_step = steps.get(leg.buy, &intent.market);
+        let sell_step = steps.get(leg.sell, &intent.market);
+        // The order is sent at these prices, so the notional grid must use them.
+        leg.ask = execute::on_tick(leg.ask, buy_step);
+        leg.bid = execute::on_tick(leg.bid, sell_step);
+        let amount = execute::fit(leg.amount, leg.ask, leg.bid, buy_step, sell_step);
         let Some(amount) = amount else {
             continue;
         };
