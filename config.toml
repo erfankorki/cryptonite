@@ -1,5 +1,5 @@
 # Books and opportunities still update. No orders are sent.
-dryrun = false
+dryrun = true
 
 [exchanges]
 nobitex = "https://apiv2.nobitex.ir/"

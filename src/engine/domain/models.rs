@@ -11,7 +11,7 @@ pub enum ExchangeName {
 }
 
 impl ExchangeName {
-    pub const ALL: [ExchangeName; 2] = [Self::Nobitex, Self::Wallex];
+    pub const ALL: [ExchangeName; 3] = [Self::Nobitex, Self::Wallex, Self::Bitpin];
 }
 
 pub struct Exchange {
