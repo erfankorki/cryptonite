@@ -8,6 +8,8 @@ It watches the same market on those three exchanges. The window shows order book
 
 An arbitrage opportunity is a buy on one exchange and a sell on another, after both trade fees. If the net percent is high enough, Cryptonite can place both legs. Dry run still updates books and opportunities, and it sends no orders.
 
+![Cryptonite console with order book, wallets, executions, and opportunities](docs/console.png)
+
 ## Stack
 
 nsh draws the interface. Rust talks to the exchanges, finds arbitrage, and places orders. The UI asks Rust for live data and sends a few user actions back.
@@ -31,17 +33,16 @@ The window has four panes.
 
 ```mermaid
 flowchart TB
-  subgraph Window["Cryptonite window"]
-    direction TB
-    subgraph TopRow[" "]
+  subgraph window [Cryptonite window]
+    subgraph top [ ]
       direction LR
-      OrderBook["Order book<br/>Exchange and pair<br/>Buy and sell prices"]
-      Wallets["Wallets<br/>Exchange<br/>Balances"]
+      OrderBook[Order book]
+      Wallets[Wallets]
     end
-    subgraph BottomRow[" "]
+    subgraph bottom [ ]
       direction LR
-      Executions["Executions<br/>Orders and status<br/>Charge wallet prompt"]
-      Opportunities["Opportunities<br/>Ranked arbitrage routes<br/>Expected gain"]
+      Executions[Executions]
+      Opportunities[Opportunities]
     end
   end
 ```
