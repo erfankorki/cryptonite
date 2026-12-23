@@ -10,8 +10,8 @@ use nsh_core::prelude::*;
 use tokio::sync::watch;
 
 pub use view::{
-    Book, ChargeList, ChargeNotice, ExchangeWallet, ExecutionList, ExecutionRow, Level, LogList,
-    LogRow, Opportunity, OrderBooks, Status, WalletRow, Wallets,
+    Book, ChargeList, ChargeNotice, ExchangeTotal, ExchangeWallet, ExecutionList, ExecutionRow,
+    Level, LogList, LogRow, Opportunity, OrderBooks, Status, Totals, WalletRow, Wallets,
 };
 
 type MarketSelection = watch::Sender<Arc<Market>>;
@@ -21,6 +21,7 @@ struct Live {
     selection: MarketSelection,
     intents: watch::Sender<Intent>,
     dismiss: tokio::sync::mpsc::Sender<feed::Dismiss>,
+    totals_open: watch::Sender<bool>,
 }
 
 #[module]
@@ -36,6 +37,20 @@ impl Feed {
     pub fn wallets(_cx: &mut ModuleCx) -> Result<Signal<Wallets>, String> {
         ensure_feed()?;
         Ok(global::<Wallets>())
+    }
+
+    pub fn totals(_cx: &mut ModuleCx) -> Result<Signal<Totals>, String> {
+        ensure_feed()?;
+        Ok(global::<Totals>())
+    }
+
+    pub fn set_totals_open(open: bool, _cx: &mut ModuleCx) -> Result<(), String> {
+        let live = ensure_feed()?;
+        live.totals_open.send_replace(open);
+        if !open {
+            global::<Totals>().set(Totals::default());
+        }
+        Ok(())
     }
 
     pub fn select_base(base: String, _cx: &mut ModuleCx) -> Result<(), String> {
@@ -96,15 +111,18 @@ fn ensure_feed() -> Result<Live, String> {
     let fees = settings.trade_fees;
     let min_net = settings.arbitrage.min_net_percent;
     let (selection, receiver) = watch::channel(market(view::DEFAULT_BASE.into()));
-    let boards = feed::start(settings, receiver).map_err(|err| err.to_string())?;
+    let (totals_open, totals_watch) = watch::channel(false);
+    let boards = feed::start(settings, receiver, totals_watch).map_err(|err| err.to_string())?;
     let mut updates = boards.books;
     let mut wallet_updates = boards.wallets;
+    let mut stats_updates = boards.stats;
     let intents = boards.intents.clone();
     let mut execution_feed = boards.executions;
     let live = Live {
         selection: selection.clone(),
         intents: boards.intents,
         dismiss: boards.dismiss,
+        totals_open: totals_open.clone(),
     };
     let current = selection.clone();
     let board = global::<OrderBooks>();
@@ -156,10 +174,50 @@ fn ensure_feed() -> Result<Live, String> {
         }
     });
     let wallets = global::<Wallets>();
+    let totals = global::<Totals>();
     spawn(async move {
-        while let Some(feed::WalletUpdate { name, result }) = wallet_updates.recv().await {
-            let index = view::slot(name);
-            wallets.update(|wallets| wallets.wallets[index] = view::project_wallet(name, &result));
+        let mut stats: [view::ExchangeStats; 3] = Default::default();
+        let mut totals_watch = totals_open.subscribe();
+        loop {
+            tokio::select! {
+                wallet = wallet_updates.recv() => {
+                    let Some(feed::WalletUpdate { name, result }) = wallet else {
+                        break;
+                    };
+                    let index = view::slot(name);
+                    wallets.update(|wallets| wallets.wallets[index] = view::project_wallet(name, &result));
+                    if *totals_watch.borrow() {
+                        wallets.with_untracked(|wallets| {
+                            totals.set(view::project_totals(wallets, &stats));
+                        });
+                    }
+                }
+                stats_update = stats_updates.recv() => {
+                    let Some(feed::StatsUpdate { name, result }) = stats_update else {
+                        break;
+                    };
+                    if !*totals_watch.borrow() {
+                        continue;
+                    }
+                    view::apply_stats(&mut stats[view::slot(name)], &result);
+                    wallets.with_untracked(|wallets| {
+                        totals.set(view::project_totals(wallets, &stats));
+                    });
+                }
+                changed = totals_watch.changed() => {
+                    if changed.is_err() {
+                        break;
+                    }
+                    if *totals_watch.borrow() {
+                        wallets.with_untracked(|wallets| {
+                            totals.set(view::project_totals(wallets, &stats));
+                        });
+                    } else {
+                        stats = Default::default();
+                        totals.set(Totals::default());
+                    }
+                }
+            }
         }
     });
     let logs = global::<LogList>();

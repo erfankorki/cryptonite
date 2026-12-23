@@ -38,6 +38,14 @@ pub fn bitpin_refresh_path() -> &'static str {
     "api/v1/usr/refresh_token/"
 }
 
+pub fn stats_path(exchange: ExchangeName) -> &'static str {
+    match exchange {
+        ExchangeName::Nobitex => "market/stats?dstCurrency=usdt",
+        ExchangeName::Wallex => "v1/markets",
+        ExchangeName::Bitpin => "api/v1/mkt/tickers/",
+    }
+}
+
 pub fn orderbook_path(exchange: ExchangeName, market: &Market) -> String {
     let param = market_param(exchange, market);
     match exchange {

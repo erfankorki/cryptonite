@@ -8,6 +8,7 @@ use cryptonite::engine::execute::{
     self, AttemptId, ExecRow, Intent, Notice, PairKey,
 };
 use cryptonite::exchange::{ExchangeClient, ExchangeError, MarketData, Steps, WalletData, run_attempt};
+use rust_decimal::Decimal;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 
@@ -22,13 +23,20 @@ pub struct WalletUpdate {
     pub result: Result<Wallet, ExchangeError>,
 }
 
+pub struct StatsUpdate {
+    pub name: ExchangeName,
+    pub result: Result<HashMap<String, Decimal>, ExchangeError>,
+}
+
 const POLL_EVERY: Duration = Duration::from_secs(2);
 const WALLET_POLL_EVERY: Duration = Duration::from_secs(10);
+const STATS_POLL_EVERY: Duration = Duration::from_secs(8);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub struct Boards {
     pub books: mpsc::Receiver<Update>,
     pub wallets: mpsc::Receiver<WalletUpdate>,
+    pub stats: mpsc::Receiver<StatsUpdate>,
     pub executions: watch::Receiver<Board>,
     pub intents: watch::Sender<Intent>,
     pub dismiss: mpsc::Sender<Dismiss>,
@@ -48,9 +56,11 @@ pub struct Dismiss {
 pub fn start(
     settings: Settings,
     mut selection: watch::Receiver<Arc<Market>>,
+    totals_open: watch::Receiver<bool>,
 ) -> std::io::Result<Boards> {
     let (tx, rx) = mpsc::channel(8);
     let (wallet_tx, wallet_rx) = mpsc::channel(8);
+    let (stats_tx, stats_rx) = mpsc::channel(8);
     let (intent_tx, intent_rx) = watch::channel(Intent::default());
     let (dismiss_tx, dismiss_rx) = mpsc::channel(8);
     let (board_tx, board_rx) = watch::channel(Board::default());
@@ -97,6 +107,7 @@ pub fn start(
                     });
                 }
                 drop(wallet_tx);
+                tokio::spawn(poll_stats(settings.clone(), client.clone(), stats_tx, totals_open));
                 loop {
                     let market = selection.borrow_and_update().clone();
                     let mut polls = JoinSet::new();
@@ -136,10 +147,62 @@ pub fn start(
     Ok(Boards {
         books: rx,
         wallets: wallet_rx,
+        stats: stats_rx,
         executions: board_rx,
         intents: intent_tx,
         dismiss: dismiss_tx,
     })
+}
+
+async fn poll_stats(
+    settings: Settings,
+    client: reqwest::Client,
+    stats_tx: mpsc::Sender<StatsUpdate>,
+    mut totals_open: watch::Receiver<bool>,
+) {
+    loop {
+        while !*totals_open.borrow() {
+            if totals_open.changed().await.is_err() {
+                return;
+            }
+        }
+        let mut polls = JoinSet::new();
+        for name in ExchangeName::ALL {
+            let stats_tx = stats_tx.clone();
+            let client = client.clone();
+            let exchange = ExchangeClient::from_settings(name, &settings);
+            let mut open = totals_open.clone();
+            polls.spawn(async move {
+                loop {
+                    if !*open.borrow() {
+                        break;
+                    }
+                    let result = exchange.get_usdt_prices(&client).await;
+                    if stats_tx.send(StatsUpdate { name, result }).await.is_err() {
+                        break;
+                    }
+                    tokio::select! {
+                        _ = tokio::time::sleep(STATS_POLL_EVERY) => {}
+                        changed = open.changed() => {
+                            if changed.is_err() || !*open.borrow() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            });
+        }
+        loop {
+            if totals_open.changed().await.is_err() {
+                polls.abort_all();
+                return;
+            }
+            if !*totals_open.borrow() {
+                polls.abort_all();
+                break;
+            }
+        }
+    }
 }
 
 enum Note {

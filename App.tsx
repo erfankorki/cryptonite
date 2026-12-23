@@ -19,6 +19,7 @@ function Pane(props: { title: string; children?: JSX.Element }) {
 mount(() => {
   const feed = resource(() => Feed.orderBooks());
   const wallets = resource(() => Feed.wallets());
+  const totals = resource(() => Feed.totals());
   const executions = resource(() => Feed.executions());
   const charges = resource(() => Feed.charges());
   const logs = resource(() => Feed.logs());
@@ -34,7 +35,7 @@ mount(() => {
         </Pane>
         <Pane title="Wallets">
           <If when={wallets()} else={<Text>{wallets.error() ? String(wallets.error()) : "Loading…"}</Text>}>
-            {(board) => <WalletPanel wallets={board()} />}
+            {(board) => <WalletPanel wallets={board()} totals={() => totals()?.()} />}
           </If>
         </Pane>
         <Pane title="Executions">

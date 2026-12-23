@@ -1,3 +1,6 @@
+use std::collections::HashMap;
+use std::str::FromStr;
+
 use cryptonite::engine::domain::models::{
     ExchangeName, OrderBook, OrderBookItem, OrderSide, OrderStatus, Wallet,
 };
@@ -5,6 +8,7 @@ use cryptonite::engine::execute::{ExecRow, Notice};
 use cryptonite::engine::Leg;
 use cryptonite::exchange::{ExchangeError, request_log};
 use nsh_core::prelude::*;
+use rust_decimal::Decimal;
 
 pub const DEPTH: usize = 10;
 pub const DEFAULT_BASE: &str = "BTC";
@@ -85,6 +89,33 @@ pub struct ExchangeWallet {
 #[derive(Clone, Debug, PartialEq, JsObject)]
 pub struct Wallets {
     pub wallets: Vec<ExchangeWallet>,
+}
+
+/// Last stats snapshot kept for one exchange while the totals dialog is open.
+#[derive(Clone, Debug, Default)]
+pub struct ExchangeStats {
+    pub prices: Option<HashMap<String, Decimal>>,
+    pub error: Option<String>,
+    pub stale: bool,
+}
+
+/// One exchange's tracked holdings valued in USDT.
+#[derive(Clone, Debug, PartialEq, JsObject)]
+pub struct ExchangeTotal {
+    pub exchange: String,
+    pub title: String,
+    pub status: Status,
+    pub error: Option<String>,
+    pub total: String,
+    pub stale: bool,
+    pub incomplete: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, JsObject)]
+pub struct Totals {
+    pub exchanges: Vec<ExchangeTotal>,
+    pub combined: String,
+    pub incomplete: bool,
 }
 
 /// One filled or resting leg.
@@ -170,6 +201,16 @@ impl Default for Wallets {
     fn default() -> Self {
         Self {
             wallets: initial_wallets(),
+        }
+    }
+}
+
+impl Default for Totals {
+    fn default() -> Self {
+        Self {
+            exchanges: ExchangeName::ALL.into_iter().map(pending_total).collect(),
+            combined: String::new(),
+            incomplete: false,
         }
     }
 }
@@ -317,6 +358,115 @@ fn pending(name: ExchangeName) -> Book {
         error: None,
         asks: Vec::new(),
         bids: Vec::new(),
+    }
+}
+
+pub fn apply_stats(slot: &mut ExchangeStats, result: &Result<HashMap<String, Decimal>, ExchangeError>) {
+    match result {
+        Ok(prices) => {
+            slot.prices = Some(prices.clone());
+            slot.error = None;
+            slot.stale = false;
+        }
+        Err(err) => {
+            slot.error = Some(err.to_string());
+            slot.stale = slot.prices.is_some();
+        }
+    }
+}
+
+pub fn project_totals(wallets: &Wallets, stats: &[ExchangeStats; 3]) -> Totals {
+    let exchanges: Vec<ExchangeTotal> = wallets
+        .wallets
+        .iter()
+        .enumerate()
+        .map(|(index, wallet)| project_total(wallet, &stats[index]))
+        .collect();
+    let mut combined = Decimal::ZERO;
+    let mut any_ready = false;
+    for row in &exchanges {
+        if row.status == Status::Ready {
+            any_ready = true;
+            if let Ok(value) = Decimal::from_str(&row.total) {
+                combined += value;
+            }
+        }
+    }
+    let incomplete = exchanges
+        .iter()
+        .any(|row| row.status == Status::Failed || row.stale || (row.status == Status::Ready && row.incomplete))
+        || (any_ready && exchanges.iter().any(|row| row.status != Status::Ready));
+    Totals {
+        exchanges,
+        combined: if any_ready {
+            text(combined)
+        } else {
+            String::new()
+        },
+        incomplete,
+    }
+}
+
+fn project_total(wallet: &ExchangeWallet, stats: &ExchangeStats) -> ExchangeTotal {
+    let pending = |error: Option<String>, status: Status| ExchangeTotal {
+        exchange: wallet.exchange.clone(),
+        title: wallet.title.clone(),
+        status,
+        error,
+        total: String::new(),
+        stale: false,
+        incomplete: true,
+    };
+    match wallet.status {
+        Status::Pending => pending(None, Status::Pending),
+        Status::Failed => pending(wallet.error.clone(), Status::Failed),
+        Status::Ready => match (&stats.prices, &stats.error) {
+            (None, None) => pending(None, Status::Pending),
+            (None, Some(error)) => pending(Some(error.clone()), Status::Failed),
+            (Some(prices), _) => {
+                let (total, incomplete) = value_wallet(wallet, prices);
+                ExchangeTotal {
+                    exchange: wallet.exchange.clone(),
+                    title: wallet.title.clone(),
+                    status: Status::Ready,
+                    error: stats.error.clone(),
+                    total: text(total),
+                    stale: stats.stale,
+                    incomplete,
+                }
+            }
+        },
+    }
+}
+
+fn value_wallet(wallet: &ExchangeWallet, prices: &HashMap<String, Decimal>) -> (Decimal, bool) {
+    let mut total = Decimal::ZERO;
+    let mut incomplete = false;
+    for row in &wallet.rows {
+        let amount = Decimal::from_str(&row.amount).unwrap_or(Decimal::ZERO);
+        if row.currency.eq_ignore_ascii_case(QUOTE) {
+            total += amount;
+            continue;
+        }
+        match prices.get(&row.currency.to_uppercase()) {
+            Some(price) => total += amount * *price,
+            None if amount != Decimal::ZERO => incomplete = true,
+            None => {}
+        }
+    }
+    (total, incomplete)
+}
+
+fn pending_total(name: ExchangeName) -> ExchangeTotal {
+    let label = format!("{name:?}");
+    ExchangeTotal {
+        exchange: label.clone(),
+        title: label,
+        status: Status::Pending,
+        error: None,
+        total: String::new(),
+        stale: false,
+        incomplete: true,
     }
 }
 

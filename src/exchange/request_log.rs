@@ -23,6 +23,7 @@ pub enum Call {
     Cancel,
     Auth,
     Markets,
+    Stats,
 }
 
 impl Call {
@@ -35,11 +36,12 @@ impl Call {
             Self::Cancel => "cancel",
             Self::Auth => "auth",
             Self::Markets => "markets",
+            Self::Stats => "stats",
         }
     }
 
     fn keep_success(self) -> bool {
-        !matches!(self, Self::OrderBook | Self::Status)
+        !matches!(self, Self::OrderBook | Self::Status | Self::Stats)
     }
 }
 
