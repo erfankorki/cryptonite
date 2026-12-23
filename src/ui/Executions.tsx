@@ -3,30 +3,71 @@ import { AlertDialog, Switch, Table, TableBody, TableCell, TableHead, TableHeade
 import { Feed, type ChargeList, type ExecutionList, type ExecutionRow } from "cryptonite-tui";
 
 import { formatNumber } from "../util/number";
+import {
+  mutedClass,
+  tableBodyClass,
+  tableCellTextClass,
+  tableFrameClass,
+  tableHeadRowClass,
+  tableHeadTextClass,
+  tableNumClass,
+  tableRowClass,
+} from "./controls";
+
+function sideClass(side: string) {
+  if (side === "Buy") return "flex-1 text-sm text-up";
+  if (side === "Sell") return "flex-1 text-sm text-down";
+  return tableCellTextClass;
+}
+
+function statusClass(status: string) {
+  if (status === "Filled") return "flex-1 text-sm text-up";
+  if (status === "Cancelled") return "flex-1 text-sm text-destructive";
+  return tableCellTextClass;
+}
 
 function ExecutionLine(props: { row: Accessor<ExecutionRow> }) {
   const row = props.row;
   return (
-    <TableRow class="border-b">
-      <TableCell class="flex-1 border-r p-2">
-        <Text class="flex-1">{row().time}</Text>
+    <TableRow class={tableRowClass}>
+      <TableCell class="flex-1 border-r border-border p-2">
+        <Text class={tableCellTextClass}>{row().time}</Text>
       </TableCell>
-      <TableCell class="flex-1 border-r p-2">
-        <Text class="flex-1">{row().exchange}</Text>
+      <TableCell class="flex-1 border-r border-border p-2">
+        <Text class={tableCellTextClass}>{row().exchange}</Text>
       </TableCell>
-      <TableCell class="flex-1 border-r p-2">
-        <Text class="flex-1">{row().side}</Text>
+      <TableCell class="flex-1 border-r border-border p-2">
+        <Text class={sideClass(row().side)}>{row().side}</Text>
       </TableCell>
-      <TableCell class="flex-1 border-r p-2">
-        <Text class="flex-1 text-right">{formatNumber(row().amount)}</Text>
+      <TableCell class="flex-1 border-r border-border p-2">
+        <Text class={tableNumClass}>{formatNumber(row().amount)}</Text>
       </TableCell>
-      <TableCell class="flex-1 border-r p-2">
-        <Text class="flex-1 text-right">{formatNumber(row().price)}</Text>
+      <TableCell class="flex-1 border-r border-border p-2">
+        <Text class={tableNumClass}>{formatNumber(row().price)}</Text>
       </TableCell>
       <TableCell class="flex-1 p-2">
-        <Text class="flex-1">{row().status}</Text>
+        <Text class={statusClass(row().status)}>{row().status}</Text>
       </TableCell>
     </TableRow>
+  );
+}
+
+export function DryRunSwitch() {
+  const dryRun = resource(() => Feed.dryRun());
+  const configDryRun = resource(() => Feed.configDryRun());
+  const locked = () => configDryRun() ?? false;
+  return (
+    <Switch
+      class="flex-row items-center gap-2"
+      checked={locked() || (dryRun()?.() ?? true)}
+      disabled={locked()}
+      accessibilityLabel="Dry run"
+      onChange={async ({ checked }) => {
+        await Feed.setDryRun(checked);
+      }}
+    >
+      <Text class="text-sm text-foreground">Dry run</Text>
+    </Switch>
   );
 }
 
@@ -35,9 +76,6 @@ export function Executions(props: {
   charges: Accessor<ChargeList | undefined>;
 }) {
   const openKey = signal("");
-  const dryRun = resource(() => Feed.dryRun());
-  const configDryRun = resource(() => Feed.configDryRun());
-  const locked = () => configDryRun() ?? false;
   effect(() => {
     const notices = props.charges()?.notices ?? [];
     const current = openKey();
@@ -65,51 +103,43 @@ export function Executions(props: {
 
   return (
     <View class="flex-1 gap-1">
-      <Switch
-        checked={locked() || (dryRun()?.() ?? true)}
-        disabled={locked()}
-        accessibilityLabel="Dry run"
-        onChange={async ({ checked }) => {
-          await Feed.setDryRun(checked);
-        }}
-      >
-        <Text>Dry run</Text>
-      </Switch>
-      <If when={props.rows()} else={<Text>Loading…</Text>}>
+      <If when={props.rows()} else={<Text class={mutedClass}>Loading…</Text>}>
         {(list) => (
           <View class="flex-1">
-            <Table class="border-l border-r border-t">
+            <Table class={tableFrameClass}>
               <TableHeader>
-                <TableRow class="border-b">
-                  <TableHead class="flex-1 border-r px-2">
-                    <Text class="flex-1">Time</Text>
+                <TableRow class={tableHeadRowClass}>
+                  <TableHead class="flex-1 border-r border-border px-2 py-1">
+                    <Text class={tableHeadTextClass}>Time</Text>
                   </TableHead>
-                  <TableHead class="flex-1 border-r px-2">
-                    <Text class="flex-1">Exchange</Text>
+                  <TableHead class="flex-1 border-r border-border px-2 py-1">
+                    <Text class={tableHeadTextClass}>Exchange</Text>
                   </TableHead>
-                  <TableHead class="flex-1 border-r px-2">
-                    <Text class="flex-1">Side</Text>
+                  <TableHead class="flex-1 border-r border-border px-2 py-1">
+                    <Text class={tableHeadTextClass}>Side</Text>
                   </TableHead>
-                  <TableHead class="flex-1 border-r px-2">
-                    <Text class="flex-1 text-right">Amount</Text>
+                  <TableHead class="flex-1 border-r border-border px-2 py-1">
+                    <Text class={`${tableHeadTextClass} text-right`}>Amount</Text>
                   </TableHead>
-                  <TableHead class="flex-1 border-r px-2">
-                    <Text class="flex-1 text-right">Price</Text>
+                  <TableHead class="flex-1 border-r border-border px-2 py-1">
+                    <Text class={`${tableHeadTextClass} text-right`}>Price</Text>
                   </TableHead>
-                  <TableHead class="flex-1 px-2">
-                    <Text class="flex-1">Status</Text>
+                  <TableHead class="flex-1 px-2 py-1">
+                    <Text class={tableHeadTextClass}>Status</Text>
                   </TableHead>
                 </TableRow>
               </TableHeader>
             </Table>
             <Scroll class="flex-1">
-              <Table class="border-l border-r">
-                <TableBody>
-                  <Each of={list().rows} key="index">
-                    {(row) => <ExecutionLine row={row} />}
-                  </Each>
-                </TableBody>
-              </Table>
+              <If when={list().rows.length > 0} else={<Text class={`p-2 ${mutedClass}`}>No executions yet</Text>}>
+                <Table class={tableBodyClass}>
+                  <TableBody>
+                    <Each of={list().rows} key="index">
+                      {(row) => <ExecutionLine row={row} />}
+                    </Each>
+                  </TableBody>
+                </Table>
+              </If>
             </Scroll>
           </View>
         )}

@@ -1,8 +1,22 @@
 import { effect, Scroll, signal, Text, View, type Accessor } from "nsh";
-import { Button, Dialog, Input, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "nsh/base";
+import { Dialog, Input, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "nsh/base";
 import { Feed, type Opportunity, type OrderBooks } from "cryptonite-tui";
 
 import { formatNumber } from "../util/number";
+import {
+  ActionButton,
+  backdropClass,
+  dialogClass,
+  errorClass,
+  fieldClass,
+  mutedClass,
+  tableBodyClass,
+  tableCellTextClass,
+  tableHeadRowClass,
+  tableHeadTextClass,
+  tableNumClass,
+  tableRowClass,
+} from "./controls";
 
 function parseDec(text: string): number | null {
   const trimmed = text.trim();
@@ -15,6 +29,11 @@ function decText(value: number): string {
   return Number.isFinite(value) ? String(value) : "";
 }
 
+function edgeClass(value: string) {
+  const amount = Number(value);
+  return Number.isFinite(amount) && amount > 0 ? "text-up" : "text-foreground";
+}
+
 function OpportunityRow(props: {
   row: Accessor<Opportunity>;
   dryRun: boolean;
@@ -22,34 +41,38 @@ function OpportunityRow(props: {
 }) {
   const row = props.row;
   return (
-    <TableRow class="border-b">
-      <TableCell class="w-0 flex-1 border-r p-2">
-        <Text class="flex-1">{row().route}</Text>
+    <TableRow class={tableRowClass}>
+      <TableCell class="w-0 flex-1 border-r border-border p-2">
+        <Text class={`${tableCellTextClass} line-clamp-1`}>{row().route}</Text>
       </TableCell>
-      <TableCell class="w-0 flex-1 border-r p-2">
-        <Text class="flex-1 text-right">{formatNumber(row().amount)}</Text>
+      <TableCell class="w-0 flex-1 border-r border-border p-2">
+        <Text class={tableNumClass}>{formatNumber(row().amount)}</Text>
       </TableCell>
-      <TableCell class="w-0 flex-1 border-r p-2">
-        <Text class="flex-1 text-right">{formatNumber(row().ask)}</Text>
+      <TableCell class="w-0 flex-1 border-r border-border p-2">
+        <Text class={`${tableNumClass} text-down`}>{formatNumber(row().ask)}</Text>
       </TableCell>
-      <TableCell class="w-0 flex-1 border-r p-2">
-        <Text class="flex-1 text-right">{formatNumber(row().bid)}</Text>
+      <TableCell class="w-0 flex-1 border-r border-border p-2">
+        <Text class={`${tableNumClass} text-up`}>{formatNumber(row().bid)}</Text>
       </TableCell>
-      <TableCell class="w-0 flex-1 border-r p-2">
-        <Text class="flex-1 text-right">{formatNumber(row().netPercent, 2)}</Text>
+      <TableCell class="w-0 flex-1 border-r border-border p-2">
+        <Text class={`flex-1 text-right text-sm font-mono ${edgeClass(row().netPercent)}`}>
+          {formatNumber(row().netPercent, 2)}
+        </Text>
       </TableCell>
-      <TableCell class={`w-0 flex-1 p-2 ${props.dryRun ? "border-r" : ""}`}>
-        <Text class="flex-1 text-right">{formatNumber(row().gain)}</Text>
+      <TableCell class={`w-0 flex-1 p-2 ${props.dryRun ? "border-r border-border" : ""}`}>
+        <Text class={`flex-1 text-right text-sm font-mono ${edgeClass(row().gain)}`}>
+          {formatNumber(row().gain)}
+        </Text>
       </TableCell>
       <If when={props.dryRun}>
-        <TableCell class="w-32 shrink-0 p-2">
-          <Button
-            class="border px-2"
+        <TableCell class="w-36 shrink-0 p-2">
+          <ActionButton
+            label="Manual Exec"
+            variant="primary"
+            size="compact"
             accessibilityLabel="Manual Exec"
             onPress={() => props.onManual(row())}
-          >
-            <Text>Manual Exec</Text>
-          </Button>
+          />
         </TableCell>
       </If>
     </TableRow>
@@ -68,25 +91,25 @@ function LegForm(props: {
   onPrice: (value: string) => void;
 }) {
   return (
-    <View class="flex-1 gap-1 border p-2">
-      <Text class="font-bold">{props.title}</Text>
-      <Text>{`Amount (${props.amountUnit})`}</Text>
+    <View class="flex-1 gap-1 rounded-md border border-border bg-card p-2">
+      <Text class="text-sm font-semibold text-foreground">{props.title}</Text>
+      <Text class="text-xs text-muted-foreground">{`Amount (${props.amountUnit})`}</Text>
       <Input
-        class="border px-2"
+        class={fieldClass}
         value={props.amount()}
         onChange={({ value }) => props.onAmount(value)}
         accessibilityLabel={`${props.title} amount`}
       />
-      <Text>{`Total (${props.quote})`}</Text>
+      <Text class="text-xs text-muted-foreground">{`Total (${props.quote})`}</Text>
       <Input
-        class="border px-2"
+        class={fieldClass}
         value={props.total()}
         onChange={({ value }) => props.onTotal(value)}
         accessibilityLabel={`${props.title} total`}
       />
-      <Text>{`Price (${props.quote})`}</Text>
+      <Text class="text-xs text-muted-foreground">{`Price (${props.quote})`}</Text>
       <Input
-        class="border px-2"
+        class={fieldClass}
         value={props.price()}
         onChange={({ value }) => props.onPrice(value)}
         accessibilityLabel={`${props.title} price`}
@@ -167,48 +190,52 @@ export function Opportunities(props: { board: Accessor<OrderBooks>; dryRun: Acce
 
   return (
     <View class="flex-1 gap-2">
-      <Text class="font-bold">Opportunities</Text>
       <If when={Boolean(error()) && !open()}>
-        <Text>{error()}</Text>
+        <Text class={errorClass}>{error()}</Text>
       </If>
       <View class="flex-1">
         <TableHeader>
-          <TableRow class="border-l border-r border-t border-b">
-            <TableHead class="w-0 flex-1 border-r px-2">
-              <Text class="flex-1">Route</Text>
+          <TableRow class={`border-l border-r border-t ${tableHeadRowClass}`}>
+            <TableHead class="w-0 flex-1 border-r border-border px-2 py-1">
+              <Text class={tableHeadTextClass}>Route</Text>
             </TableHead>
-            <TableHead class="w-0 flex-1 border-r px-2">
-              <Text class="flex-1 text-right">Amount</Text>
+            <TableHead class="w-0 flex-1 border-r border-border px-2 py-1">
+              <Text class={`${tableHeadTextClass} text-right`}>Amount</Text>
             </TableHead>
-            <TableHead class="w-0 flex-1 border-r px-2">
-              <Text class="flex-1 text-right">Ask</Text>
+            <TableHead class="w-0 flex-1 border-r border-border px-2 py-1">
+              <Text class={`${tableHeadTextClass} text-right`}>Ask</Text>
             </TableHead>
-            <TableHead class="w-0 flex-1 border-r px-2">
-              <Text class="flex-1 text-right">Bid</Text>
+            <TableHead class="w-0 flex-1 border-r border-border px-2 py-1">
+              <Text class={`${tableHeadTextClass} text-right`}>Bid</Text>
             </TableHead>
-            <TableHead class="w-0 flex-1 border-r px-2">
-              <Text class="flex-1 text-right">Net %</Text>
+            <TableHead class="w-0 flex-1 border-r border-border px-2 py-1">
+              <Text class={`${tableHeadTextClass} text-right`}>Net %</Text>
             </TableHead>
-            <TableHead class={`w-0 flex-1 px-2 ${props.dryRun() ? "border-r" : ""}`}>
-              <Text class="flex-1 text-right">{`Gain (${props.board().quote})`}</Text>
+            <TableHead class={`w-0 flex-1 px-2 py-1 ${props.dryRun() ? "border-r border-border" : ""}`}>
+              <Text class={`${tableHeadTextClass} text-right`}>{`Gain (${props.board().quote})`}</Text>
             </TableHead>
             <If when={props.dryRun()}>
-              <TableHead class="w-32 shrink-0 px-2">
-                <Text class="flex-1">------</Text>
+              <TableHead class="w-36 shrink-0 px-2 py-1">
+                <Text class={tableHeadTextClass}> </Text>
               </TableHead>
             </If>
           </TableRow>
         </TableHeader>
         <Scroll class="flex-1">
-          <Table class="border-l border-r">
-            <TableBody>
-              <Each of={props.board().opportunities} key="index">
-                {(row) => (
-                  <OpportunityRow row={row} dryRun={props.dryRun()} onManual={openManual} />
-                )}
-              </Each>
-            </TableBody>
-          </Table>
+          <If
+            when={props.board().opportunities.length > 0}
+            else={<Text class={`p-2 ${mutedClass}`}>No opportunities yet</Text>}
+          >
+            <Table class="border-l border-r border-border">
+              <TableBody>
+                <Each of={props.board().opportunities} key="index">
+                  {(row) => (
+                    <OpportunityRow row={row} dryRun={props.dryRun()} onManual={openManual} />
+                  )}
+                </Each>
+              </TableBody>
+            </Table>
+          </If>
         </Scroll>
       </View>
       <Dialog
@@ -216,16 +243,14 @@ export function Opportunities(props: { board: Accessor<OrderBooks>; dryRun: Acce
         accessibilityLabel="Manual Exec"
         closeOnEscape
         closeOnBackdropPress
-        backdropClass="bg-black/50"
-        class="m-auto border p-3 gap-2"
+        backdropClass={backdropClass}
+        class={`m-auto ${dialogClass}`}
         onOpenChange={({ open: next }) => open.set(next)}
       >
         <View class="gap-2">
-          <View class="flex-row gap-2">
-            <Text class="flex-1 font-bold">Manual Exec</Text>
-            <Button class="border px-2" onPress={() => open.set(false)}>
-              <Text>Close</Text>
-            </Button>
+          <View class="flex-row items-center gap-2">
+            <Text class="flex-1 text-sm font-semibold text-foreground">Manual Exec</Text>
+            <ActionButton label="Close" onPress={() => open.set(false)} />
           </View>
           <View class="flex-row gap-2">
             <LegForm
@@ -262,12 +287,15 @@ export function Opportunities(props: { board: Accessor<OrderBooks>; dryRun: Acce
             />
           </View>
           <If when={Boolean(error())}>
-            <Text>{error()}</Text>
+            <Text class={errorClass}>{error()}</Text>
           </If>
           <View class="items-center mt-4">
-            <Button class="border px-4 py-6" accessibilityLabel="Execute" onPress={() => void execute()}>
-              <Text>Execute</Text>
-            </Button>
+            <ActionButton
+              label="Execute"
+              variant="primary"
+              accessibilityLabel="Execute"
+              onPress={() => void execute()}
+            />
           </View>
         </View>
       </Dialog>

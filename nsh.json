@@ -3,6 +3,8 @@
   "id": "dev.cryptonite.terminal",
   "version": "0.1.0",
   "build": 1,
+  "appearance": "dark",
+  "theme": "theme.json",
   "dependencies": {
     "cryptonite-tui": { "path": "ext/cryptonite-tui" }
   }

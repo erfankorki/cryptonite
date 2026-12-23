@@ -1,40 +1,61 @@
-import { signal, Text, View, type Accessor } from "nsh";
-import { Button, Dialog, Select, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "nsh/base";
+import { Scroll, signal, Text, View, type Accessor } from "nsh";
+import { Dialog, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "nsh/base";
 import { Feed, type ExchangeTotal, type Totals, type WalletRow, type Wallets } from "cryptonite-tui";
 
 import { formatNumber } from "../util/number";
+import {
+  ActionButton,
+  backdropClass,
+  dialogClass,
+  errorClass,
+  FieldSelect,
+  mutedClass,
+  tableBodyClass,
+  tableCellTextClass,
+  tableFrameClass,
+  tableHeadRowClass,
+  tableHeadTextClass,
+  tableNumClass,
+  tableRowClass,
+} from "./controls";
 
 function BalanceRow(props: { row: Accessor<WalletRow> }) {
   return (
-    <TableRow class="border-b">
-      <TableCell class="flex-1 border-r p-2">
-        <Text class="flex-1">{props.row().currency}</Text>
+    <TableRow class={tableRowClass}>
+      <TableCell class="flex-1 border-r border-border p-2">
+        <Text class={tableCellTextClass}>{props.row().currency}</Text>
       </TableCell>
       <TableCell class="flex-1 p-2">
-        <Text class="flex-1 text-right">{formatNumber(props.row().amount)}</Text>
+        <Text class={tableNumClass}>{formatNumber(props.row().amount)}</Text>
       </TableCell>
     </TableRow>
   );
 }
 
+function shortError(error: string | undefined | null, fallback: string) {
+  const err = (error ?? fallback).replace(/\s+/g, " ").trim();
+  if (err.includes("<")) return "Request failed";
+  return err.length > 48 ? `${err.slice(0, 45)}…` : err;
+}
+
 function totalText(row: ExchangeTotal) {
   if (row.status === "ready") return `${formatNumber(row.total)} USDT`;
-  return row.error ?? "Loading…";
+  return shortError(row.error, "Loading…");
 }
 
 function TotalRow(props: { row: Accessor<ExchangeTotal> }) {
   const row = props.row;
   return (
-    <View class="gap-1 border p-2">
+    <View class="gap-1 rounded-md bg-navy p-2">
       <View class="flex-row gap-2">
-        <Text class="flex-1 font-bold">{row().title}</Text>
-        <Text class="flex-1 text-right">{totalText(row())}</Text>
+        <Text class="flex-1 text-sm font-semibold text-foreground">{row().title}</Text>
+        <Text class="flex-1 text-right text-sm font-mono text-foreground">{totalText(row())}</Text>
       </View>
       <If when={row().stale}>
-        <Text>{row().error ?? "Latest stats poll failed"}</Text>
+        <Text class={`${errorClass} line-clamp-1`}>{shortError(row().error, "Latest stats poll failed")}</Text>
       </If>
       <If when={row().status === "ready" && row().incomplete}>
-        <Text>Incomplete</Text>
+        <Text class={mutedClass}>Incomplete</Text>
       </If>
     </View>
   );
@@ -48,50 +69,60 @@ export function WalletPanel(props: { wallets: Accessor<Wallets>; totals: Accesso
   const snapshot = () => props.totals();
 
   return (
-    <View class="flex-1 gap-1">
-      <View class="flex-row gap-2">
+    <View class="flex-1 gap-2">
+      <View class="flex-row items-center gap-2">
         <View class="flex-1">
-          <Select
+          <FieldSelect
             items={items()}
             value={chosen()}
-            onChange={({ value }) => chosen.set(value)}
+            onChange={(value) => chosen.set(value)}
             placeholder="Exchange"
             accessibilityLabel="Wallet exchange"
+            searchable
+            searchPlaceholder="Search exchanges"
           />
         </View>
-        <Button
-          class="border px-2"
+        <ActionButton
+          label="Total"
           accessibilityLabel="Total"
           onPress={async () => {
             await Feed.setTotalsOpen(true);
             open.set(true);
           }}
-        >
-          <Text>Total</Text>
-        </Button>
+        />
       </View>
-      <If when={wallet()} else={<Text>Choose an exchange</Text>}>
+      <If when={wallet()} else={<Text class={mutedClass}>Choose an exchange</Text>}>
         {(current) => (
-          <View class="gap-1">
-            <Text>{current().status === "ready" ? "" : (current().error ?? "Loading…")}</Text>
+          <View class="flex-1 gap-1">
+            <If when={current().status !== "ready"}>
+              <Text class={current().status === "failed" ? errorClass : mutedClass}>
+                {current().error ?? "Loading…"}
+              </Text>
+            </If>
             <If when={current().status === "ready"}>
-              <Table class="border-l border-r border-t">
-                <TableHeader>
-                  <TableRow class="border-b">
-                    <TableHead class="flex-1 border-r px-2">
-                      <Text class="flex-1">Currency</Text>
-                    </TableHead>
-                    <TableHead class="flex-1 px-2">
-                      <Text class="flex-1 text-right">Amount</Text>
-                    </TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  <Each of={current().rows} key="index">
-                    {(row) => <BalanceRow row={row} />}
-                  </Each>
-                </TableBody>
-              </Table>
+              <View class="flex-1">
+                <Table class={tableFrameClass}>
+                  <TableHeader>
+                    <TableRow class={tableHeadRowClass}>
+                      <TableHead class="flex-1 border-r border-border px-2 py-1">
+                        <Text class={tableHeadTextClass}>Currency</Text>
+                      </TableHead>
+                      <TableHead class="flex-1 px-2 py-1">
+                        <Text class={`${tableHeadTextClass} text-right`}>Amount</Text>
+                      </TableHead>
+                    </TableRow>
+                  </TableHeader>
+                </Table>
+                <Scroll class="flex-1">
+                  <Table class={tableBodyClass}>
+                    <TableBody>
+                      <Each of={current().rows} key="index">
+                        {(row) => <BalanceRow row={row} />}
+                      </Each>
+                    </TableBody>
+                  </Table>
+                </Scroll>
+              </View>
             </If>
           </View>
         )}
@@ -101,42 +132,42 @@ export function WalletPanel(props: { wallets: Accessor<Wallets>; totals: Accesso
         accessibilityLabel="Total"
         closeOnEscape
         closeOnBackdropPress
-        backdropClass="bg-black/50"
-        class="m-auto w-80 max-w-full border p-3 gap-2"
+        backdropClass={backdropClass}
+        class={`m-auto w-96 max-w-full ${dialogClass} bg-navy`}
         onOpenChange={async ({ open: next }) => {
           open.set(next);
           await Feed.setTotalsOpen(next);
         }}
       >
         <View class="gap-2">
-          <View class="flex-row gap-2">
-            <Text class="flex-1 font-bold">Total assets</Text>
-            <Button
-              class="border px-2"
+          <View class="flex-row items-center gap-2">
+            <Text class="flex-1 text-sm font-semibold text-foreground">Total assets</Text>
+            <ActionButton
+              label="Close"
               onPress={async () => {
                 open.set(false);
                 await Feed.setTotalsOpen(false);
               }}
-            >
-              <Text>Close</Text>
-            </Button>
+            />
           </View>
-          <If when={snapshot()} else={<Text>Loading…</Text>}>
+          <If when={snapshot()} else={<Text class={mutedClass}>Loading…</Text>}>
             {(board) => (
-              <View class="gap-2">
-                <Each of={board().exchanges} key="exchange">
-                  {(row) => <TotalRow row={row} />}
-                </Each>
-                <View class="flex-row gap-2 border p-2">
-                  <Text class="flex-1 font-bold">Combined</Text>
-                  <Text class="flex-1 text-right">
-                    {board().combined ? `${formatNumber(board().combined)} USDT` : "Loading…"}
-                  </Text>
+              <Scroll class="max-h-80">
+                <View class="gap-2">
+                  <Each of={board().exchanges} key="exchange">
+                    {(row) => <TotalRow row={row} />}
+                  </Each>
+                  <View class="flex-row gap-2 rounded-md border border-primary bg-navy p-2">
+                    <Text class="flex-1 text-sm font-semibold text-foreground">Combined</Text>
+                    <Text class="flex-1 text-right text-sm font-mono text-foreground">
+                      {board().combined ? `${formatNumber(board().combined)} USDT` : "Loading…"}
+                    </Text>
+                  </View>
+                  <If when={board().incomplete}>
+                    <Text class={mutedClass}>Incomplete</Text>
+                  </If>
                 </View>
-                <If when={board().incomplete}>
-                  <Text>Incomplete</Text>
-                </If>
-              </View>
+              </Scroll>
             )}
           </If>
         </View>
