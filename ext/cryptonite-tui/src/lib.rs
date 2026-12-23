@@ -22,6 +22,8 @@ struct Live {
     intents: watch::Sender<Intent>,
     dismiss: tokio::sync::mpsc::Sender<feed::Dismiss>,
     totals_open: watch::Sender<bool>,
+    halt: watch::Sender<bool>,
+    config_dryrun: bool,
 }
 
 #[module]
@@ -78,6 +80,25 @@ impl Feed {
         Ok(global::<ExecutionList>())
     }
 
+    pub fn dry_run(_cx: &mut ModuleCx) -> Result<Signal<bool>, String> {
+        ensure_feed()?;
+        Ok(global::<bool>())
+    }
+
+    pub fn config_dry_run(_cx: &mut ModuleCx) -> Result<bool, String> {
+        Ok(ensure_feed()?.config_dryrun)
+    }
+
+    pub fn set_dry_run(on: bool, _cx: &mut ModuleCx) -> Result<(), String> {
+        let live = ensure_feed()?;
+        if live.config_dryrun {
+            return Ok(());
+        }
+        live.halt.send_replace(on);
+        global::<bool>().set(on);
+        Ok(())
+    }
+
     pub fn charges(_cx: &mut ModuleCx) -> Result<Signal<ChargeList>, String> {
         ensure_feed()?;
         Ok(global::<ChargeList>())
@@ -110,6 +131,7 @@ fn ensure_feed() -> Result<Live, String> {
     let settings = cryptonite::config::Settings::load().map_err(|err| err.to_string())?;
     let fees = settings.trade_fees;
     let min_net = settings.arbitrage.min_net_percent;
+    let config_dryrun = settings.dryrun;
     let (selection, receiver) = watch::channel(market(view::DEFAULT_BASE.into()));
     let (totals_open, totals_watch) = watch::channel(false);
     let boards = feed::start(settings, receiver, totals_watch).map_err(|err| err.to_string())?;
@@ -123,6 +145,8 @@ fn ensure_feed() -> Result<Live, String> {
         intents: boards.intents,
         dismiss: boards.dismiss,
         totals_open: totals_open.clone(),
+        halt: boards.halt,
+        config_dryrun,
     };
     let current = selection.clone();
     let board = global::<OrderBooks>();
@@ -232,6 +256,7 @@ fn ensure_feed() -> Result<Live, String> {
         }
     });
 
+    global::<bool>().set(true);
     active.set(Some(live.clone()));
     Ok(live)
 }

@@ -51,17 +51,17 @@ export function Logs(props: { logs: Accessor<LogList | undefined> }) {
     <View>
       <Button
         class="border px-2"
-        accessibilityLabel="Logs"
+        accessibilityLabel="Error Logs"
         onPress={() => {
           mode.set("running");
           open.set(true);
         }}
       >
-        <Text>Logs</Text>
+        <Text>Error Logs</Text>
       </Button>
       <Dialog
         open={open()}
-        accessibilityLabel="Logs"
+        accessibilityLabel="Error Logs"
         closeOnEscape
         closeOnBackdropPress
         backdropClass="bg-black/50"

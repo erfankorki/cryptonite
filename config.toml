@@ -1,5 +1,5 @@
 # Books and opportunities still update. No orders are sent.
-dryrun = true
+dryrun = false
 
 [exchanges]
 nobitex = "https://apiv2.nobitex.ir/"
@@ -14,4 +14,4 @@ bitpin = 0.35
 
 # Percent points, same units as trade_fees. A leg is shown when net >= this.
 [arbitrage]
-min_net_percent = 0.2
+min_net_percent = 0.05

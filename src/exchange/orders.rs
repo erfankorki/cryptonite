@@ -359,8 +359,7 @@ impl Trade for ExchangeClient {
         order: &Order,
     ) -> Result<Order, ExchangeError> {
         let mut order = order.clone();
-        let before = (order.filled, order.status);
-        let reply = match self.name {
+        match self.name {
             ExchangeName::Nobitex => {
                 let body = nobitex_lookup(&order);
                 let reply = self.nobitex_post(client, Call::Status, "market/orders/status", &body).await?;
@@ -371,25 +370,19 @@ impl Trade for ExchangeClient {
                 }
                 let row = reply.payload.get("order").cloned().unwrap_or(reply.payload.clone());
                 apply_fill(&mut order, &row, "matchedAmount", nobitex_closed(&row));
-                reply
             }
             ExchangeName::Wallex => {
                 let path = format!("v1/account/orders/{}", order.exchange_order_id);
                 let reply = self.wallex_send(client, Call::Status, reqwest::Method::GET, &path, None).await?;
                 let row = reply.payload.get("result").cloned().unwrap_or(reply.payload.clone());
                 apply_fill(&mut order, &row, "executedQty", wallex_closed(&row));
-                reply
             }
             ExchangeName::Bitpin => {
                 let access = self.bitpin_access(client).await?;
                 let path = format!("api/v1/odr/orders/{}/", order.exchange_order_id);
                 let reply = bitpin_send(client, Call::Status, &self.base_url, &access, reqwest::Method::GET, &path, None).await?;
                 apply_fill(&mut order, &reply.payload, "dealed_base_amount", bitpin_closed(&reply.payload));
-                reply
             }
-        };
-        if order.filled != before.0 || order.status != before.1 {
-            request_log::status_changed(self.name, reply.status, reply.started);
         }
         Ok(order)
     }

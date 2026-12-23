@@ -1,5 +1,5 @@
-import { effect, Scroll, signal, Text, View, type Accessor } from "nsh";
-import { AlertDialog, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "nsh/base";
+import { effect, resource, Scroll, signal, Text, View, type Accessor } from "nsh";
+import { AlertDialog, Switch, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "nsh/base";
 import { Feed, type ChargeList, type ExecutionList, type ExecutionRow } from "cryptonite-tui";
 
 import { formatNumber } from "../util/number";
@@ -35,6 +35,9 @@ export function Executions(props: {
   charges: Accessor<ChargeList | undefined>;
 }) {
   const openKey = signal("");
+  const dryRun = resource(() => Feed.dryRun());
+  const configDryRun = resource(() => Feed.configDryRun());
+  const locked = () => configDryRun() ?? false;
   effect(() => {
     const notices = props.charges()?.notices ?? [];
     const current = openKey();
@@ -61,7 +64,17 @@ export function Executions(props: {
   });
 
   return (
-    <View class="flex-1">
+    <View class="flex-1 gap-1">
+      <Switch
+        checked={locked() || (dryRun()?.() ?? true)}
+        disabled={locked()}
+        accessibilityLabel="Dry run"
+        onChange={async ({ checked }) => {
+          await Feed.setDryRun(checked);
+        }}
+      >
+        <Text>Dry run</Text>
+      </Switch>
       <If when={props.rows()} else={<Text>Loading…</Text>}>
         {(list) => (
           <View class="flex-1">

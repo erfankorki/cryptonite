@@ -1,5 +1,3 @@
-//! In-memory request log. Last 200 rows, oldest dropped first.
-
 use std::collections::VecDeque;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -38,10 +36,6 @@ impl Call {
             Self::Markets => "markets",
             Self::Stats => "stats",
         }
-    }
-
-    fn keep_success(self) -> bool {
-        !matches!(self, Self::OrderBook | Self::Status | Self::Stats)
     }
 }
 
@@ -109,16 +103,6 @@ pub fn http_error(venue: ExchangeName, call: Call, status: u16, detail: &str) {
         duration: String::new(),
         detail: redact(detail),
     });
-}
-
-pub fn status_changed(venue: ExchangeName, status: u16, started: Instant) {
-    push(http_row(
-        venue,
-        Call::Status,
-        Some(status),
-        started.elapsed(),
-        "",
-    ));
 }
 
 pub async fn send(
@@ -234,19 +218,9 @@ async fn finish(
 ) -> Result<Fetched, ExchangeError> {
     let status = response.status();
     if status.is_success() {
-        let body = response.text().await.unwrap_or_default();
-        if call.keep_success() {
-            push(http_row(
-                venue,
-                call,
-                Some(status.as_u16()),
-                started.elapsed(),
-                "",
-            ));
-        }
         Ok(Fetched {
             status: status.as_u16(),
-            body,
+            body: response.text().await.unwrap_or_default(),
             started,
         })
     } else {

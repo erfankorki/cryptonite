@@ -40,6 +40,7 @@ pub struct Boards {
     pub executions: watch::Receiver<Board>,
     pub intents: watch::Sender<Intent>,
     pub dismiss: mpsc::Sender<Dismiss>,
+    pub halt: watch::Sender<bool>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -64,6 +65,7 @@ pub fn start(
     let (intent_tx, intent_rx) = watch::channel(Intent::default());
     let (dismiss_tx, dismiss_rx) = mpsc::channel(8);
     let (board_tx, board_rx) = watch::channel(Board::default());
+    let (halt_tx, halt_rx) = watch::channel(true);
 
     std::thread::Builder::new()
         .name("cryptonite-feed".into())
@@ -77,24 +79,32 @@ pub fn start(
                     .timeout(REQUEST_TIMEOUT)
                     .build()
                     .expect("cryptonite http client");
-                if !settings.dryrun {
-                    let trade_settings = settings.clone();
-                    let trade_client = client.clone();
-                    tokio::spawn(supervise(
-                        trade_settings,
-                        trade_client,
-                        intent_rx,
-                        dismiss_rx,
-                        board_tx,
-                    ));
-                }
+                let trade_settings = settings.clone();
+                let trade_client = client.clone();
+                let (wallet_watch, wallet_rx_exec) = watch::channel([None, None, None]);
+                tokio::spawn(supervise(
+                    trade_settings,
+                    trade_client,
+                    intent_rx,
+                    dismiss_rx,
+                    board_tx,
+                    halt_rx,
+                    wallet_rx_exec,
+                ));
                 for name in ExchangeName::ALL {
                     let wallet_tx = wallet_tx.clone();
+                    let wallet_watch = wallet_watch.clone();
                     let client = client.clone();
                     let exchange = ExchangeClient::from_settings(name, &settings);
                     tokio::spawn(async move {
                         loop {
                             let result = exchange.get_wallet_data(&client).await;
+                            if let Ok(wallet) = &result {
+                                let wallet = wallet.clone();
+                                wallet_watch.send_modify(|slots| {
+                                    slots[slot(name)] = Some(wallet);
+                                });
+                            }
                             if wallet_tx
                                 .send(WalletUpdate { name, result })
                                 .await
@@ -151,6 +161,7 @@ pub fn start(
         executions: board_rx,
         intents: intent_tx,
         dismiss: dismiss_tx,
+        halt: halt_tx,
     })
 }
 
@@ -240,13 +251,20 @@ struct Mute {
     balance: rust_decimal::Decimal,
 }
 
+fn halted(config_dryrun: bool, halt: &watch::Receiver<bool>) -> bool {
+    config_dryrun || *halt.borrow()
+}
+
 async fn supervise(
     settings: Settings,
     http: reqwest::Client,
     mut intents: watch::Receiver<Intent>,
     mut dismissals: mpsc::Receiver<Dismiss>,
     board: watch::Sender<Board>,
+    mut halt: watch::Receiver<bool>,
+    wallet_watch: watch::Receiver<[Option<Wallet>; 3]>,
 ) {
+    let config_dryrun = settings.dryrun;
     let venues = Venues::new(&settings);
     let mut steps = Steps::empty();
     let mut steps_loaded = false;
@@ -263,6 +281,9 @@ async fn supervise(
                     break;
                 }
                 let intent = intents.borrow_and_update().clone();
+                if halted(config_dryrun, &halt) {
+                    continue;
+                }
                 if !steps_loaded && !intent.legs.is_empty() {
                     steps = Steps::load(
                         &http,
@@ -271,13 +292,52 @@ async fn supervise(
                     ).await;
                     steps_loaded = true;
                 }
+                let wallets = wallet_watch.borrow().clone();
                 consider(
                     &intent,
                     &venues,
                     &http,
                     &steps,
+                    &wallets,
                     &mut in_flight,
+                    &mut notices,
+                    &muted,
                     &notes_tx,
+                    config_dryrun,
+                    &halt,
+                ).await;
+                publish(&board, &rows, &notices);
+            }
+            changed = halt.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+                halt.borrow_and_update();
+                if halted(config_dryrun, &halt) {
+                    continue;
+                }
+                let intent = intents.borrow().clone();
+                if !steps_loaded && !intent.legs.is_empty() {
+                    steps = Steps::load(
+                        &http,
+                        settings.exchanges.url(ExchangeName::Wallex),
+                        settings.exchanges.url(ExchangeName::Bitpin),
+                    ).await;
+                    steps_loaded = true;
+                }
+                let wallets = wallet_watch.borrow().clone();
+                consider(
+                    &intent,
+                    &venues,
+                    &http,
+                    &steps,
+                    &wallets,
+                    &mut in_flight,
+                    &mut notices,
+                    &muted,
+                    &notes_tx,
+                    config_dryrun,
+                    &halt,
                 ).await;
                 publish(&board, &rows, &notices);
             }
@@ -305,9 +365,23 @@ async fn consider(
     venues: &Venues,
     http: &reqwest::Client,
     steps: &Steps,
+    wallets: &[Option<Wallet>; 3],
     in_flight: &mut HashMap<PairKey, AttemptId>,
+    notices: &mut Vec<Notice>,
+    muted: &[Mute],
     notes: &mpsc::Sender<Note>,
+    config_dryrun: bool,
+    halt: &watch::Receiver<bool>,
 ) {
+    if halted(config_dryrun, halt) {
+        return;
+    }
+    notices.retain(|notice| {
+        wallets[slot(notice.exchange)]
+            .as_ref()
+            .map(|wallet| execute::coin_free(wallet, &notice.coin) <= Decimal::ZERO)
+            .unwrap_or(true)
+    });
     let mut chosen = Vec::new();
     let mut seen = HashSet::new();
     for leg in &intent.legs {
@@ -319,12 +393,33 @@ async fn consider(
     }
 
     for (key, mut leg) in chosen {
+        if halted(config_dryrun, halt) {
+            return;
+        }
+        let Some(buy_wallet) = wallets[slot(leg.buy)].as_ref() else {
+            continue;
+        };
+        let Some(sell_wallet) = wallets[slot(leg.sell)].as_ref() else {
+            continue;
+        };
         let buy_step = steps.get(leg.buy, &intent.market);
         let sell_step = steps.get(leg.sell, &intent.market);
         // The order is sent at these prices, so the notional grid must use them.
         leg.ask = execute::on_tick(leg.ask, buy_step);
         leg.bid = execute::on_tick(leg.bid, sell_step);
-        let amount = execute::fit(leg.amount, leg.ask, leg.bid, buy_step, sell_step);
+        let sized = execute::size_leg(
+            &leg,
+            &intent.market,
+            execute::coin_free(sell_wallet, &intent.market.base.symbol),
+            execute::coin_free(buy_wallet, &intent.market.quote.symbol),
+        );
+        if sized.amount <= Decimal::ZERO {
+            for (exchange, coin) in sized.empty {
+                remember_empty(notices, muted, exchange, coin);
+            }
+            continue;
+        }
+        let amount = execute::fit(sized.amount, leg.ask, leg.bid, buy_step, sell_step);
         let Some(amount) = amount else {
             continue;
         };
@@ -355,6 +450,31 @@ async fn consider(
 
 fn uuid_now() -> AttemptId {
     AttemptId::now_v7()
+}
+
+fn slot(name: ExchangeName) -> usize {
+    match name {
+        ExchangeName::Nobitex => 0,
+        ExchangeName::Wallex => 1,
+        ExchangeName::Bitpin => 2,
+    }
+}
+
+fn remember_empty(notices: &mut Vec<Notice>, muted: &[Mute], exchange: ExchangeName, coin: String) {
+    if muted
+        .iter()
+        .any(|mute| mute.exchange == exchange && mute.coin == coin)
+        || notices
+            .iter()
+            .any(|notice| notice.exchange == exchange && notice.coin == coin)
+    {
+        return;
+    }
+    notices.push(Notice {
+        exchange,
+        coin,
+        balance: Decimal::ZERO,
+    });
 }
 
 fn dismiss_notice(dismiss: &Dismiss, notices: &mut Vec<Notice>, muted: &mut Vec<Mute>) {
