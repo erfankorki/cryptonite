@@ -102,7 +102,7 @@ export function WalletPanel(props: { wallets: Accessor<Wallets>; totals: Accesso
         closeOnEscape
         closeOnBackdropPress
         backdropClass="bg-black/50"
-        class="border p-3 gap-2"
+        class="m-auto w-80 max-w-full border p-3 gap-2"
         onOpenChange={async ({ open: next }) => {
           open.set(next);
           await Feed.setTotalsOpen(next);

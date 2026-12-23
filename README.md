@@ -6,7 +6,7 @@ Cryptonite finds spot arbitrage across exchanges. It can extend to any number of
 
 It watches the same market on those three exchanges. The window shows order books, wallet balances, arbitrage opportunities, and orders Cryptonite sent.
 
-An arbitrage opportunity is a buy on one exchange and a sell on another, after both trade fees. If the net percent is high enough, Cryptonite can place both legs. Dry run still updates books and opportunities, and it sends no orders.
+An arbitrage opportunity is a buy on one exchange and a sell on another, after both trade fees. If the net percent is high enough, Cryptonite can place both legs. Dry run still updates books and opportunities, and it sends no automatic orders. While Dry run is on, Manual Exec on an opportunity can still place that pair.
 
 ![Cryptonite console with order book, wallets, executions, and opportunities](docs/console.png)
 
@@ -51,9 +51,9 @@ flowchart TB
 
 **Wallets.** Choose an exchange. The pane lists balances.
 
-**Executions.** Lists orders Cryptonite placed and their status. If a wallet has no coin for a pair, the app asks you to charge that wallet. The Dry run switch stops new orders for this session. Orders also stop when `config.toml` has `dryrun = true`.
+**Executions.** Lists orders Cryptonite placed and their status. If a wallet has no coin for a pair, the app asks you to charge that wallet. The Dry run switch stops automatic orders for this session. Automatic orders also stop when `config.toml` has `dryrun = true`.
 
-**Opportunities.** Lists arbitrage routes, ranked by expected gain.
+**Opportunities.** Lists arbitrage routes, ranked by expected gain. When Dry run is on, each row has Manual Exec. That opens the buy and sell forms for the pair, prefilled with the size auto execution would have sent. Execute places those two orders from the dialog values.
 
 ## Future plans
 
@@ -75,7 +75,7 @@ curl -fsSL https://nsh.dev/install.sh | sh
 
 Clone the repo and open the project directory.
 
-`config.toml` already holds exchange URLs, trade fees, the minimum net percent for an arbitrage leg, and the dry run flag. Set `dryrun = true` if you want books and opportunities without sending orders. The Executions pane Dry run switch does the same for the current session. New orders stop when that switch or `dryrun` is true.
+`config.toml` already holds exchange URLs, trade fees, the minimum net percent for an arbitrage leg, and the dry run flag. Set `dryrun = true` if you want books and opportunities without automatic orders. The Executions pane Dry run switch does the same for the current session. Automatic orders stop when that switch or `dryrun` is true. Manual Exec on an opportunity can still place that pair while Dry run is on.
 
 Create `.env.local` in the project root with the exchange keys. Wallet reads and live orders need these values.
 

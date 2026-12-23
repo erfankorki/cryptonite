@@ -23,6 +23,7 @@ mount(() => {
   const executions = resource(() => Feed.executions());
   const charges = resource(() => Feed.charges());
   const logs = resource(() => Feed.logs());
+  const dryRun = resource(() => Feed.dryRun());
   return (
     <Window id="main">
       <View class="flex-1">
@@ -43,7 +44,7 @@ mount(() => {
         </Pane>
         <Pane title="">
           <If when={feed()} else={<Text>{feed.error() ? String(feed.error()) : "Loading…"}</Text>}>
-            {(board) => <Opportunities board={board()} />}
+            {(board) => <Opportunities board={board()} dryRun={() => dryRun()?.() ?? true} />}
           </If>
         </Pane>
       </View>

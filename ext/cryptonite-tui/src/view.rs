@@ -53,11 +53,27 @@ pub struct Book {
 #[derive(Clone, Debug, PartialEq, JsObject)]
 pub struct Opportunity {
     pub route: String,
+    pub buy: String,
+    pub sell: String,
     pub amount: String,
     pub ask: String,
     pub bid: String,
     pub net_percent: String,
     pub gain: String,
+}
+
+/// Sized buy and sell a Manual Exec dialog opens with. Every number is decimal text.
+#[derive(Clone, Debug, PartialEq, JsObject)]
+pub struct ManualTicket {
+    pub buy: String,
+    pub sell: String,
+    pub base: String,
+    pub quote: String,
+    pub amount: String,
+    pub buy_price: String,
+    pub sell_price: String,
+    pub buy_total: String,
+    pub sell_total: String,
 }
 
 #[derive(Clone, Debug, PartialEq, JsObject)]
@@ -249,6 +265,8 @@ pub fn project_opportunities(legs: &[Leg]) -> Vec<Opportunity> {
     legs.iter()
         .map(|leg| Opportunity {
             route: format!("{:?} → {:?}", leg.buy, leg.sell),
+            buy: format!("{:?}", leg.buy),
+            sell: format!("{:?}", leg.sell),
             amount: text(leg.amount),
             ask: text(leg.ask),
             bid: text(leg.bid),
@@ -258,8 +276,14 @@ pub fn project_opportunities(legs: &[Leg]) -> Vec<Opportunity> {
         .collect()
 }
 
-fn text(value: rust_decimal::Decimal) -> String {
+pub fn text(value: rust_decimal::Decimal) -> String {
     value.normalize().to_string()
+}
+
+pub fn parse_exchange(name: &str) -> Option<ExchangeName> {
+    ExchangeName::ALL
+        .into_iter()
+        .find(|exchange| format!("{exchange:?}") == name)
 }
 
 pub fn project(name: ExchangeName, result: &Result<OrderBook, ExchangeError>) -> Book {

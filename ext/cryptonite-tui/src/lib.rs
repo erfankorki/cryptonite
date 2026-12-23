@@ -2,6 +2,7 @@ mod feed;
 mod view;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use cryptonite::engine::domain::models::{Coin, ExchangeName, Market, OrderBook};
 use cryptonite::engine::execute::Intent;
@@ -11,8 +12,11 @@ use tokio::sync::watch;
 
 pub use view::{
     Book, ChargeList, ChargeNotice, ExchangeTotal, ExchangeWallet, ExecutionList, ExecutionRow,
-    Level, LogList, LogRow, Opportunity, OrderBooks, Status, Totals, WalletRow, Wallets,
+    Level, LogList, LogRow, ManualTicket, Opportunity, OrderBooks, Status, Totals, WalletRow,
+    Wallets,
 };
+
+const MANUAL_WAIT: Duration = Duration::from_secs(20);
 
 type MarketSelection = watch::Sender<Arc<Market>>;
 
@@ -23,6 +27,7 @@ struct Live {
     dismiss: tokio::sync::mpsc::Sender<feed::Dismiss>,
     totals_open: watch::Sender<bool>,
     halt: watch::Sender<bool>,
+    manual: tokio::sync::mpsc::Sender<feed::Manual>,
     config_dryrun: bool,
 }
 
@@ -120,6 +125,48 @@ impl Feed {
         cryptonite::exchange::request_log::clear();
         Ok(())
     }
+
+    pub fn preview_manual_exec(
+        buy: String,
+        sell: String,
+        _cx: &mut ModuleCx,
+    ) -> Result<ManualTicket, String> {
+        let live = ensure_feed()?;
+        let (reply, rx) = std::sync::mpsc::channel();
+        live.manual
+            .try_send(feed::Manual::Preview { buy, sell, reply })
+            .map_err(|err| err.to_string())?;
+        rx.recv_timeout(MANUAL_WAIT)
+            .map_err(|_| "manual preview timed out".to_string())?
+    }
+
+    pub fn execute_manual_exec(
+        buy: String,
+        sell: String,
+        amount: String,
+        buy_price: String,
+        sell_price: String,
+        _cx: &mut ModuleCx,
+    ) -> Result<(), String> {
+        let live = ensure_feed()?;
+        let halted = live.config_dryrun || *live.halt.borrow();
+        if !halted {
+            return Err("dry run is off".into());
+        }
+        let (reply, rx) = std::sync::mpsc::channel();
+        live.manual
+            .try_send(feed::Manual::Execute {
+                buy,
+                sell,
+                amount,
+                buy_price,
+                sell_price,
+                reply,
+            })
+            .map_err(|err| err.to_string())?;
+        rx.recv_timeout(MANUAL_WAIT)
+            .map_err(|_| "manual execute timed out".to_string())?
+    }
 }
 
 fn ensure_feed() -> Result<Live, String> {
@@ -146,6 +193,7 @@ fn ensure_feed() -> Result<Live, String> {
         dismiss: boards.dismiss,
         totals_open: totals_open.clone(),
         halt: boards.halt,
+        manual: boards.manual,
         config_dryrun,
     };
     let current = selection.clone();

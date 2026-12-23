@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -7,10 +8,13 @@ use cryptonite::engine::domain::models::{ExchangeName, Market, Order, OrderBook,
 use cryptonite::engine::execute::{
     self, AttemptId, ExecRow, Intent, Notice, PairKey,
 };
+use cryptonite::engine::Leg;
 use cryptonite::exchange::{ExchangeClient, ExchangeError, MarketData, Steps, WalletData, run_attempt};
 use rust_decimal::Decimal;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
+
+use crate::view::{self, ManualTicket};
 
 pub struct Update {
     pub market: Arc<Market>,
@@ -41,6 +45,7 @@ pub struct Boards {
     pub intents: watch::Sender<Intent>,
     pub dismiss: mpsc::Sender<Dismiss>,
     pub halt: watch::Sender<bool>,
+    pub manual: mpsc::Sender<Manual>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -52,6 +57,22 @@ pub struct Board {
 pub struct Dismiss {
     pub exchange: String,
     pub coin: String,
+}
+
+pub enum Manual {
+    Preview {
+        buy: String,
+        sell: String,
+        reply: std::sync::mpsc::Sender<Result<ManualTicket, String>>,
+    },
+    Execute {
+        buy: String,
+        sell: String,
+        amount: String,
+        buy_price: String,
+        sell_price: String,
+        reply: std::sync::mpsc::Sender<Result<(), String>>,
+    },
 }
 
 pub fn start(
@@ -66,6 +87,7 @@ pub fn start(
     let (dismiss_tx, dismiss_rx) = mpsc::channel(8);
     let (board_tx, board_rx) = watch::channel(Board::default());
     let (halt_tx, halt_rx) = watch::channel(true);
+    let (manual_tx, manual_rx) = mpsc::channel(8);
 
     std::thread::Builder::new()
         .name("cryptonite-feed".into())
@@ -87,6 +109,7 @@ pub fn start(
                     trade_client,
                     intent_rx,
                     dismiss_rx,
+                    manual_rx,
                     board_tx,
                     halt_rx,
                     wallet_rx_exec,
@@ -162,6 +185,7 @@ pub fn start(
         intents: intent_tx,
         dismiss: dismiss_tx,
         halt: halt_tx,
+        manual: manual_tx,
     })
 }
 
@@ -260,6 +284,7 @@ async fn supervise(
     http: reqwest::Client,
     mut intents: watch::Receiver<Intent>,
     mut dismissals: mpsc::Receiver<Dismiss>,
+    mut manuals: mpsc::Receiver<Manual>,
     board: watch::Sender<Board>,
     mut halt: watch::Receiver<bool>,
     wallet_watch: watch::Receiver<[Option<Wallet>; 3]>,
@@ -268,6 +293,7 @@ async fn supervise(
     let venues = Venues::new(&settings);
     let mut steps = Steps::empty();
     let mut steps_loaded = false;
+    let mut latest = Intent::default();
     let mut rows = Vec::new();
     let mut notices = Vec::new();
     let mut muted = Vec::new();
@@ -280,21 +306,16 @@ async fn supervise(
                 if changed.is_err() {
                     break;
                 }
-                let intent = intents.borrow_and_update().clone();
+                latest = intents.borrow_and_update().clone();
                 if halted(config_dryrun, &halt) {
                     continue;
                 }
-                if !steps_loaded && !intent.legs.is_empty() {
-                    steps = Steps::load(
-                        &http,
-                        settings.exchanges.url(ExchangeName::Wallex),
-                        settings.exchanges.url(ExchangeName::Bitpin),
-                    ).await;
-                    steps_loaded = true;
+                if !latest.legs.is_empty() {
+                    load_steps(&http, &settings, &mut steps, &mut steps_loaded).await;
                 }
                 let wallets = wallet_watch.borrow().clone();
                 consider(
-                    &intent,
+                    &latest,
                     &venues,
                     &http,
                     &steps,
@@ -316,18 +337,12 @@ async fn supervise(
                 if halted(config_dryrun, &halt) {
                     continue;
                 }
-                let intent = intents.borrow().clone();
-                if !steps_loaded && !intent.legs.is_empty() {
-                    steps = Steps::load(
-                        &http,
-                        settings.exchanges.url(ExchangeName::Wallex),
-                        settings.exchanges.url(ExchangeName::Bitpin),
-                    ).await;
-                    steps_loaded = true;
+                if !latest.legs.is_empty() {
+                    load_steps(&http, &settings, &mut steps, &mut steps_loaded).await;
                 }
                 let wallets = wallet_watch.borrow().clone();
                 consider(
-                    &intent,
+                    &latest,
                     &venues,
                     &http,
                     &steps,
@@ -345,6 +360,51 @@ async fn supervise(
                 dismiss_notice(&dismiss, &mut notices, &mut muted);
                 publish(&board, &rows, &notices);
             }
+            Some(manual) = manuals.recv() => {
+                load_steps(&http, &settings, &mut steps, &mut steps_loaded).await;
+                let wallets = wallet_watch.borrow().clone();
+                match manual {
+                    Manual::Preview { buy, sell, reply } => {
+                        let ticket = preview_manual(
+                            &latest,
+                            &buy,
+                            &sell,
+                            &steps,
+                            &wallets,
+                            &mut notices,
+                            &muted,
+                        );
+                        if ticket.is_ok() {
+                            publish(&board, &rows, &notices);
+                        }
+                        let _ = reply.send(ticket);
+                    }
+                    Manual::Execute {
+                        buy,
+                        sell,
+                        amount,
+                        buy_price,
+                        sell_price,
+                        reply,
+                    } => {
+                        let result = execute_manual(
+                            &latest,
+                            &buy,
+                            &sell,
+                            &amount,
+                            &buy_price,
+                            &sell_price,
+                            &venues,
+                            &http,
+                            &mut in_flight,
+                            &notes_tx,
+                            config_dryrun,
+                            &halt,
+                        );
+                        let _ = reply.send(result);
+                    }
+                }
+            }
             Some(note) = notes_rx.recv() => {
                 match note {
                     Note::Orders(orders) => upsert(&mut rows, orders),
@@ -358,6 +418,24 @@ async fn supervise(
             }
         }
     }
+}
+
+async fn load_steps(
+    http: &reqwest::Client,
+    settings: &Settings,
+    steps: &mut Steps,
+    loaded: &mut bool,
+) {
+    if *loaded {
+        return;
+    }
+    *steps = Steps::load(
+        http,
+        settings.exchanges.url(ExchangeName::Wallex),
+        settings.exchanges.url(ExchangeName::Bitpin),
+    )
+    .await;
+    *loaded = true;
 }
 
 async fn consider(
@@ -404,48 +482,197 @@ async fn consider(
         };
         let buy_step = steps.get(leg.buy, &intent.market);
         let sell_step = steps.get(leg.sell, &intent.market);
-        // The order is sent at these prices, so the notional grid must use them.
-        leg.ask = execute::on_tick(leg.ask, buy_step);
-        leg.bid = execute::on_tick(leg.bid, sell_step);
-        let sized = execute::size_leg(
-            &leg,
+        let Some(amount) = sized_amount(
+            &mut leg,
             &intent.market,
-            execute::coin_free(sell_wallet, &intent.market.base.symbol),
-            execute::coin_free(buy_wallet, &intent.market.quote.symbol),
-        );
-        if sized.amount <= Decimal::ZERO {
-            for (exchange, coin) in sized.empty {
-                remember_empty(notices, muted, exchange, coin);
-            }
-            continue;
-        }
-        let amount = execute::fit(sized.amount, leg.ask, leg.bid, buy_step, sell_step);
-        let Some(amount) = amount else {
+            buy_wallet,
+            sell_wallet,
+            buy_step,
+            sell_step,
+            notices,
+            muted,
+        ) else {
             continue;
         };
-        let attempt = uuid_now();
-        in_flight.insert(key.clone(), attempt);
-        let http = http.clone();
-        let buy_at = venues.get(leg.buy);
-        let sell_at = venues.get(leg.sell);
-        let market = intent.market.clone();
-        let notes = notes.clone();
-        tokio::spawn(async move {
-            let (tx, mut rx) = mpsc::channel(8);
-            let notes_forward = notes.clone();
-            let forward = tokio::spawn(async move {
-                while let Some(orders) = rx.recv().await {
-                    if notes_forward.send(Note::Orders(orders)).await.is_err() {
-                        break;
-                    }
-                }
-            });
-            run_attempt(&http, &buy_at, &sell_at, &market, &leg, amount, attempt, &tx).await;
-            drop(tx);
-            let _ = forward.await;
-            let _ = notes.send(Note::Finished { key, attempt }).await;
-        });
+        launch_attempt(
+            venues,
+            http,
+            &intent.market,
+            leg,
+            amount,
+            key,
+            in_flight,
+            notes,
+        );
     }
+}
+
+fn sized_amount(
+    leg: &mut Leg,
+    market: &Market,
+    buy_wallet: &Wallet,
+    sell_wallet: &Wallet,
+    buy_step: Option<execute::Step>,
+    sell_step: Option<execute::Step>,
+    notices: &mut Vec<Notice>,
+    muted: &[Mute],
+) -> Option<Decimal> {
+    // The order is sent at these prices, so the notional grid must use them.
+    leg.ask = execute::on_tick(leg.ask, buy_step);
+    leg.bid = execute::on_tick(leg.bid, sell_step);
+    let sized = execute::size_leg(
+        leg,
+        market,
+        execute::coin_free(sell_wallet, &market.base.symbol),
+        execute::coin_free(buy_wallet, &market.quote.symbol),
+    );
+    if sized.amount <= Decimal::ZERO {
+        for (exchange, coin) in sized.empty {
+            remember_empty(notices, muted, exchange, coin);
+        }
+        return None;
+    }
+    execute::fit(sized.amount, leg.ask, leg.bid, buy_step, sell_step)
+}
+
+fn preview_manual(
+    intent: &Intent,
+    buy: &str,
+    sell: &str,
+    steps: &Steps,
+    wallets: &[Option<Wallet>; 3],
+    notices: &mut Vec<Notice>,
+    muted: &[Mute],
+) -> Result<ManualTicket, String> {
+    let buy_name = view::parse_exchange(buy).ok_or_else(|| format!("unknown exchange {buy}"))?;
+    let sell_name = view::parse_exchange(sell).ok_or_else(|| format!("unknown exchange {sell}"))?;
+    let mut leg = intent
+        .legs
+        .iter()
+        .find(|leg| leg.buy == buy_name && leg.sell == sell_name)
+        .cloned()
+        .ok_or_else(|| "opportunity is gone".to_string())?;
+    let buy_step = steps.get(leg.buy, &intent.market);
+    let sell_step = steps.get(leg.sell, &intent.market);
+    let amount = match (
+        wallets[slot(leg.buy)].as_ref(),
+        wallets[slot(leg.sell)].as_ref(),
+    ) {
+        (Some(buy_wallet), Some(sell_wallet)) => sized_amount(
+            &mut leg,
+            &intent.market,
+            buy_wallet,
+            sell_wallet,
+            buy_step,
+            sell_step,
+            notices,
+            muted,
+        )
+        .unwrap_or(Decimal::ZERO),
+        _ => {
+            leg.ask = execute::on_tick(leg.ask, buy_step);
+            leg.bid = execute::on_tick(leg.bid, sell_step);
+            Decimal::ZERO
+        }
+    };
+    Ok(ManualTicket {
+        buy: format!("{:?}", leg.buy),
+        sell: format!("{:?}", leg.sell),
+        base: intent.market.base.symbol.clone(),
+        quote: intent.market.quote.symbol.clone(),
+        amount: view::text(amount),
+        buy_price: view::text(leg.ask),
+        sell_price: view::text(leg.bid),
+        buy_total: view::text(amount * leg.ask),
+        sell_total: view::text(amount * leg.bid),
+    })
+}
+
+fn execute_manual(
+    intent: &Intent,
+    buy: &str,
+    sell: &str,
+    amount: &str,
+    buy_price: &str,
+    sell_price: &str,
+    venues: &Venues,
+    http: &reqwest::Client,
+    in_flight: &mut HashMap<PairKey, AttemptId>,
+    notes: &mpsc::Sender<Note>,
+    config_dryrun: bool,
+    halt: &watch::Receiver<bool>,
+) -> Result<(), String> {
+    if !halted(config_dryrun, halt) {
+        return Err("dry run is off".into());
+    }
+    let buy_name = view::parse_exchange(buy).ok_or_else(|| format!("unknown exchange {buy}"))?;
+    let sell_name = view::parse_exchange(sell).ok_or_else(|| format!("unknown exchange {sell}"))?;
+    let amount = parse_positive(amount, "amount")?;
+    let ask = parse_positive(buy_price, "buy price")?;
+    let bid = parse_positive(sell_price, "sell price")?;
+    let key = execute::pair_key(&intent.market, buy_name, sell_name);
+    if in_flight.contains_key(&key) {
+        return Err("pair is already in flight".into());
+    }
+    let template = intent
+        .legs
+        .iter()
+        .find(|leg| leg.buy == buy_name && leg.sell == sell_name);
+    let leg = Leg {
+        buy: buy_name,
+        sell: sell_name,
+        amount,
+        ask,
+        bid,
+        net_percent: template.map(|leg| leg.net_percent).unwrap_or(Decimal::ZERO),
+        gain: template.map(|leg| leg.gain).unwrap_or(Decimal::ZERO),
+    };
+    launch_attempt(
+        venues, http, &intent.market, leg, amount, key, in_flight, notes,
+    );
+    Ok(())
+}
+
+fn parse_positive(text: &str, label: &str) -> Result<Decimal, String> {
+    let value = Decimal::from_str(text.trim()).map_err(|_| format!("{label} is invalid"))?;
+    if value <= Decimal::ZERO {
+        return Err(format!("{label} must be positive"));
+    }
+    Ok(value)
+}
+
+fn launch_attempt(
+    venues: &Venues,
+    http: &reqwest::Client,
+    market: &Market,
+    leg: Leg,
+    amount: Decimal,
+    key: PairKey,
+    in_flight: &mut HashMap<PairKey, AttemptId>,
+    notes: &mpsc::Sender<Note>,
+) {
+    let attempt = uuid_now();
+    in_flight.insert(key.clone(), attempt);
+    let http = http.clone();
+    let buy_at = venues.get(leg.buy);
+    let sell_at = venues.get(leg.sell);
+    let market = market.clone();
+    let notes = notes.clone();
+    tokio::spawn(async move {
+        let (tx, mut rx) = mpsc::channel(8);
+        let notes_forward = notes.clone();
+        let forward = tokio::spawn(async move {
+            while let Some(orders) = rx.recv().await {
+                if notes_forward.send(Note::Orders(orders)).await.is_err() {
+                    break;
+                }
+            }
+        });
+        run_attempt(&http, &buy_at, &sell_at, &market, &leg, amount, attempt, &tx).await;
+        drop(tx);
+        let _ = forward.await;
+        let _ = notes.send(Note::Finished { key, attempt }).await;
+    });
 }
 
 fn uuid_now() -> AttemptId {
