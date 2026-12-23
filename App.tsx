@@ -2,6 +2,7 @@ import { mount, resource, Text, View, type JSX } from "nsh";
 import { Window } from "nsh/desktop";
 import { Feed } from "cryptonite-tui";
 import { Executions } from "./src/ui/Executions";
+import { Logs } from "./src/ui/Logs";
 import { Opportunities } from "./src/ui/Opportunities";
 import { OrderBook } from "./src/ui/OrderBook";
 import { WalletPanel } from "./src/ui/Wallet";
@@ -20,8 +21,11 @@ mount(() => {
   const wallets = resource(() => Feed.wallets());
   const executions = resource(() => Feed.executions());
   const charges = resource(() => Feed.charges());
+  const logs = resource(() => Feed.logs());
   return (
     <Window id="main">
+      <View class="flex-1">
+      <Logs logs={() => logs()?.()} />
       <View class="flex-1 grid grid-cols-2 grid-rows-2">
         <Pane title="Order book">
           <If when={feed()} else={<Text>{feed.error() ? String(feed.error()) : "Loading…"}</Text>}>
@@ -41,6 +45,7 @@ mount(() => {
             {(board) => <Opportunities board={board()} />}
           </If>
         </Pane>
+      </View>
       </View>
     </Window>
   );

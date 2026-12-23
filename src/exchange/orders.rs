@@ -19,6 +19,7 @@ use crate::engine::Leg;
 use super::clients::{nobitex_signature, unix_secs, ExchangeClient};
 use super::error::ExchangeError;
 use super::helper::{join_url, market_param};
+use super::request_log::{self, Call};
 
 const FILL_WINDOW: Duration = Duration::from_secs(20);
 const POLL_EVERY: Duration = Duration::from_millis(400);
@@ -130,11 +131,13 @@ pub async fn run_attempt(
                 if let Some((_, Ok(order))) = buy_placed.as_mut()
                     && !done(order.status)
                 {
+                    request_log::reason(buy_at.name, "fill window expired");
                     *order = until_closed(http, buy_at, order.clone()).await;
                 }
                 if let Some((_, Ok(order))) = sell_placed.as_mut()
                     && !done(order.status)
                 {
+                    request_log::reason(sell_at.name, "fill window expired");
                     *order = until_closed(http, sell_at, order.clone()).await;
                 }
             }
@@ -151,16 +154,20 @@ pub async fn run_attempt(
             watch(http, buy_at, sell_at, &mut buy, &mut sell, deadline, updates).await;
         }
         ((_, Ok(bought)), (_, Err(_))) => {
+            request_log::reason(buy_at.name, "sibling place failed");
             buy = until_closed(http, buy_at, bought).await;
             sell.status = OrderStatus::Cancelled;
             let _ = updates.send([buy, sell]).await;
         }
         ((_, Err(_)), (_, Ok(sold))) => {
+            request_log::reason(sell_at.name, "sibling place failed");
             buy.status = OrderStatus::Cancelled;
             sell = until_closed(http, sell_at, sold).await;
             let _ = updates.send([buy, sell]).await;
         }
         ((_, Err(_)), (_, Err(_))) => {
+            request_log::reason(buy_at.name, "both places failed");
+            request_log::reason(sell_at.name, "both places failed");
             buy.status = OrderStatus::Cancelled;
             sell.status = OrderStatus::Cancelled;
             let _ = updates.send([buy, sell]).await;
@@ -203,6 +210,9 @@ async fn placed(
     let result = venue
         .create_spot_order(http, attempt_id, market, side, quantity, price)
         .await;
+    if let Err(err) = &result {
+        request_log::reason(venue.name, format!("venue reject: {err}"));
+    }
     (Instant::now(), result)
 }
 
@@ -221,9 +231,11 @@ async fn watch(
         }
         if Instant::now() >= deadline {
             if !done(buy.status) {
+                request_log::reason(buy_at.name, "fill window expired");
                 *buy = until_closed(http, buy_at, buy.clone()).await;
             }
             if !done(sell.status) {
+                request_log::reason(sell_at.name, "fill window expired");
                 *sell = until_closed(http, sell_at, sell.clone()).await;
             }
             let _ = updates.send([buy.clone(), sell.clone()]).await;
@@ -293,9 +305,11 @@ impl Trade for ExchangeClient {
                     "price": price.normalize().to_string(),
                     "clientOrderId": order.client_id,
                 });
-                let payload = self.nobitex_post(client, "market/orders/add", &body).await?;
+                let payload = self.nobitex_post(client, Call::Order, "market/orders/add", &body).await?.payload;
                 if payload.get("status").and_then(Value::as_str) != Some("ok") {
-                    return Err(ExchangeError::Api(api_message(&payload)));
+                    let detail = api_message(&payload);
+                    request_log::http_error(self.name, Call::Order, 200, &detail);
+                    return Err(ExchangeError::Api(detail));
                 }
                 let row = payload.get("order").cloned().unwrap_or(payload);
                 apply_fill(&mut order, &row, "matchedAmount", nobitex_closed(&row));
@@ -310,7 +324,7 @@ impl Trade for ExchangeClient {
                     "quantity": quantity.normalize().to_string(),
                     "client_id": order.client_id,
                 });
-                let payload = self.wallex_send(client, reqwest::Method::POST, "v1/account/orders", Some(body)).await?;
+                let payload = self.wallex_send(client, Call::Order, reqwest::Method::POST, "v1/account/orders", Some(body)).await?.payload;
                 let row = payload.get("result").cloned().unwrap_or(payload);
                 apply_fill(&mut order, &row, "executedQty", wallex_closed(&row));
                 let id = text_field(&row, "clientOrderId");
@@ -328,7 +342,7 @@ impl Trade for ExchangeClient {
                     "identifier": order.client_id,
                 });
                 let access = self.bitpin_access(client).await?;
-                let payload = bitpin_send(client, &self.base_url, &access, reqwest::Method::POST, "api/v1/odr/orders/", Some(body)).await?;
+                let payload = bitpin_send(client, Call::Order, &self.base_url, &access, reqwest::Method::POST, "api/v1/odr/orders/", Some(body)).await?.payload;
                 apply_fill(&mut order, &payload, "dealed_base_amount", bitpin_closed(&payload));
                 order.exchange_order_id = text_field(&payload, "id");
             }
@@ -345,28 +359,37 @@ impl Trade for ExchangeClient {
         order: &Order,
     ) -> Result<Order, ExchangeError> {
         let mut order = order.clone();
-        match self.name {
+        let before = (order.filled, order.status);
+        let reply = match self.name {
             ExchangeName::Nobitex => {
                 let body = nobitex_lookup(&order);
-                let payload = self.nobitex_post(client, "market/orders/status", &body).await?;
-                if payload.get("status").and_then(Value::as_str) != Some("ok") {
-                    return Err(ExchangeError::Api(api_message(&payload)));
+                let reply = self.nobitex_post(client, Call::Status, "market/orders/status", &body).await?;
+                if reply.payload.get("status").and_then(Value::as_str) != Some("ok") {
+                    let detail = api_message(&reply.payload);
+                    request_log::http_error(self.name, Call::Status, reply.status, &detail);
+                    return Err(ExchangeError::Api(detail));
                 }
-                let row = payload.get("order").cloned().unwrap_or(payload);
+                let row = reply.payload.get("order").cloned().unwrap_or(reply.payload.clone());
                 apply_fill(&mut order, &row, "matchedAmount", nobitex_closed(&row));
+                reply
             }
             ExchangeName::Wallex => {
                 let path = format!("v1/account/orders/{}", order.exchange_order_id);
-                let payload = self.wallex_send(client, reqwest::Method::GET, &path, None).await?;
-                let row = payload.get("result").cloned().unwrap_or(payload);
+                let reply = self.wallex_send(client, Call::Status, reqwest::Method::GET, &path, None).await?;
+                let row = reply.payload.get("result").cloned().unwrap_or(reply.payload.clone());
                 apply_fill(&mut order, &row, "executedQty", wallex_closed(&row));
+                reply
             }
             ExchangeName::Bitpin => {
                 let access = self.bitpin_access(client).await?;
                 let path = format!("api/v1/odr/orders/{}/", order.exchange_order_id);
-                let payload = bitpin_send(client, &self.base_url, &access, reqwest::Method::GET, &path, None).await?;
-                apply_fill(&mut order, &payload, "dealed_base_amount", bitpin_closed(&payload));
+                let reply = bitpin_send(client, Call::Status, &self.base_url, &access, reqwest::Method::GET, &path, None).await?;
+                apply_fill(&mut order, &reply.payload, "dealed_base_amount", bitpin_closed(&reply.payload));
+                reply
             }
+        };
+        if order.filled != before.0 || order.status != before.1 {
+            request_log::status_changed(self.name, reply.status, reply.started);
         }
         Ok(order)
     }
@@ -380,7 +403,7 @@ impl Trade for ExchangeClient {
         match self.name {
             ExchangeName::Nobitex => {
                 let body = nobitex_cancel_body(&order);
-                let payload = self.nobitex_post(client, "market/orders/update-status", &body).await?;
+                let payload = self.nobitex_post(client, Call::Cancel, "market/orders/update-status", &body).await?.payload;
                 if payload.get("status").and_then(Value::as_str) == Some("failed") {
                     return self.order_status(client, &order).await;
                 }
@@ -389,9 +412,9 @@ impl Trade for ExchangeClient {
             }
             ExchangeName::Wallex => {
                 let path = format!("v1/account/orders/{}", order.exchange_order_id);
-                match self.wallex_send(client, reqwest::Method::DELETE, &path, None).await {
-                    Ok(payload) => {
-                        let row = payload.get("result").cloned().unwrap_or(payload);
+                match self.wallex_send(client, Call::Cancel, reqwest::Method::DELETE, &path, None).await {
+                    Ok(reply) => {
+                        let row = reply.payload.get("result").cloned().unwrap_or(reply.payload);
                         apply_fill(&mut order, &row, "executedQty", true);
                     }
                     Err(_) => return self.order_status(client, &order).await,
@@ -400,7 +423,7 @@ impl Trade for ExchangeClient {
             ExchangeName::Bitpin => {
                 let access = self.bitpin_access(client).await?;
                 let path = format!("api/v1/odr/orders/{}/", order.exchange_order_id);
-                let sent = bitpin_send(client, &self.base_url, &access, reqwest::Method::DELETE, &path, None).await;
+                let sent = bitpin_send(client, Call::Cancel, &self.base_url, &access, reqwest::Method::DELETE, &path, None).await;
                 if sent.is_err() {
                     return self.order_status(client, &order).await;
                 }
@@ -411,13 +434,20 @@ impl Trade for ExchangeClient {
     }
 }
 
+struct Reply {
+    payload: Value,
+    status: u16,
+    started: Instant,
+}
+
 impl ExchangeClient {
     async fn nobitex_post(
         &self,
         client: &reqwest::Client,
+        call: Call,
         path: &str,
         body: &Value,
-    ) -> Result<Value, ExchangeError> {
+    ) -> Result<Reply, ExchangeError> {
         if self.auth.nobitex_api_key.is_empty() || self.auth.nobitex_private_key.is_empty() {
             return Err(ExchangeError::Api(
                 "missing NOBITEX_API_KEY or NOBITEX_PRIVATE_KEY".into(),
@@ -434,26 +464,24 @@ impl ExchangeClient {
             &full_path,
             &text,
         )?;
-        let response = client
+        let request = client
             .post(join_url(&self.base_url, path))
             .header("Content-Type", "application/json")
             .header("Nobitex-Key", &self.auth.nobitex_api_key)
             .header("Nobitex-Signature", signature)
             .header("Nobitex-Timestamp", &timestamp)
-            .body(text)
-            .send()
-            .await?
-            .error_for_status()?;
-        Ok(response.json().await?)
+            .body(text);
+        read_reply(self.name, call, request).await
     }
 
     async fn wallex_send(
         &self,
         client: &reqwest::Client,
+        call: Call,
         method: reqwest::Method,
         path: &str,
         body: Option<Value>,
-    ) -> Result<Value, ExchangeError> {
+    ) -> Result<Reply, ExchangeError> {
         if self.auth.wallex_api_key.is_empty() {
             return Err(ExchangeError::Api("missing WALLEX_API_KEY".into()));
         }
@@ -463,37 +491,56 @@ impl ExchangeClient {
         if let Some(body) = body {
             request = request.json(&body);
         }
-        let response = request.send().await?.error_for_status()?;
-        if response.status() == reqwest::StatusCode::NO_CONTENT {
-            return Ok(Value::Null);
+        let reply = read_reply(self.name, call, request).await?;
+        if reply.payload.get("success") == Some(&Value::Bool(false)) {
+            let detail = api_message(&reply.payload);
+            request_log::http_error(self.name, call, reply.status, &detail);
+            return Err(ExchangeError::Api(detail));
         }
-        let payload: Value = response.json().await?;
-        if payload.get("success") == Some(&Value::Bool(false)) {
-            return Err(ExchangeError::Api(api_message(&payload)));
-        }
-        Ok(payload)
+        Ok(reply)
     }
 }
 
 async fn bitpin_send(
     client: &reqwest::Client,
+    call: Call,
     base: &str,
     access: &str,
     method: reqwest::Method,
     path: &str,
     body: Option<Value>,
-) -> Result<Value, ExchangeError> {
+) -> Result<Reply, ExchangeError> {
     let mut request = client
         .request(method, join_url(base, path))
         .header("Authorization", format!("Bearer {access}"));
     if let Some(body) = body {
         request = request.json(&body);
     }
-    let response = request.send().await?.error_for_status()?;
-    if response.status() == reqwest::StatusCode::NO_CONTENT {
-        return Ok(Value::Null);
+    read_reply(ExchangeName::Bitpin, call, request).await
+}
+
+async fn read_reply(
+    venue: ExchangeName,
+    call: Call,
+    request: reqwest::RequestBuilder,
+) -> Result<Reply, ExchangeError> {
+    let fetched = if matches!(call, Call::Status) {
+        request_log::send_status(venue, request).await?
+    } else {
+        request_log::send(venue, call, request).await?
+    };
+    if fetched.status == 204 || fetched.body.trim().is_empty() {
+        return Ok(Reply {
+            payload: Value::Null,
+            status: fetched.status,
+            started: fetched.started,
+        });
     }
-    Ok(response.json().await?)
+    Ok(Reply {
+        payload: request_log::decode_json(venue, call, &fetched)?,
+        status: fetched.status,
+        started: fetched.started,
+    })
 }
 
 fn open_order(
@@ -581,12 +628,7 @@ fn side_word(side: OrderSide) -> &'static str {
 }
 
 fn api_message(payload: &Value) -> String {
-    payload
-        .get("message")
-        .and_then(Value::as_str)
-        .or_else(|| payload.get("code").and_then(Value::as_str))
-        .unwrap_or("order rejected")
-        .to_string()
+    request_log::detail_from_value(payload).unwrap_or_else(|| payload.to_string())
 }
 
 fn text_field(row: &Value, key: &str) -> String {
@@ -620,13 +662,13 @@ fn parse_decimal(value: &Value) -> Option<Decimal> {
 }
 
 async fn wallex_steps(client: &reqwest::Client, base: &str) -> Result<HashMap<String, Step>, ExchangeError> {
-    let payload: Value = client
-        .get(join_url(base, "v1/markets"))
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
+    let fetched = request_log::send(
+        ExchangeName::Wallex,
+        Call::Markets,
+        client.get(join_url(base, "v1/markets")),
+    )
+    .await?;
+    let payload: Value = request_log::decode_json(ExchangeName::Wallex, Call::Markets, &fetched)?;
     let Some(symbols) = payload.pointer("/result/symbols").and_then(Value::as_object) else {
         return Ok(HashMap::new());
     };
@@ -653,13 +695,13 @@ async fn wallex_steps(client: &reqwest::Client, base: &str) -> Result<HashMap<St
 }
 
 async fn bitpin_steps(client: &reqwest::Client, base: &str) -> Result<HashMap<String, Step>, ExchangeError> {
-    let payload: Value = client
-        .get(join_url(base, "api/v1/mkt/markets/"))
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
+    let fetched = request_log::send(
+        ExchangeName::Bitpin,
+        Call::Markets,
+        client.get(join_url(base, "api/v1/mkt/markets/")),
+    )
+    .await?;
+    let payload: Value = request_log::decode_json(ExchangeName::Bitpin, Call::Markets, &fetched)?;
     let Some(rows) = payload.as_array() else {
         return Ok(HashMap::new());
     };

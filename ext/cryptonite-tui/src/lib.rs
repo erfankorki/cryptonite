@@ -10,8 +10,8 @@ use nsh_core::prelude::*;
 use tokio::sync::watch;
 
 pub use view::{
-    Book, ChargeList, ChargeNotice, ExchangeWallet, ExecutionList, ExecutionRow, Level,
-    Opportunity, OrderBooks, Status, WalletRow, Wallets,
+    Book, ChargeList, ChargeNotice, ExchangeWallet, ExecutionList, ExecutionRow, Level, LogList,
+    LogRow, Opportunity, OrderBooks, Status, WalletRow, Wallets,
 };
 
 type MarketSelection = watch::Sender<Arc<Market>>;
@@ -73,6 +73,16 @@ impl Feed {
         live.dismiss
             .try_send(feed::Dismiss { exchange, coin })
             .map_err(|err| err.to_string())
+    }
+
+    pub fn logs(_cx: &mut ModuleCx) -> Result<Signal<LogList>, String> {
+        ensure_feed()?;
+        Ok(global::<LogList>())
+    }
+
+    pub fn clear_logs(_cx: &mut ModuleCx) -> Result<(), String> {
+        cryptonite::exchange::request_log::clear();
+        Ok(())
     }
 }
 
@@ -150,6 +160,17 @@ fn ensure_feed() -> Result<Live, String> {
         while let Some(feed::WalletUpdate { name, result }) = wallet_updates.recv().await {
             let index = view::slot(name);
             wallets.update(|wallets| wallets.wallets[index] = view::project_wallet(name, &result));
+        }
+    });
+    let logs = global::<LogList>();
+    spawn(async move {
+        let mut updates = cryptonite::exchange::request_log::subscribe();
+        loop {
+            let snapshot = updates.borrow_and_update().clone();
+            logs.update(|slot| slot.rows = view::project_logs(&snapshot));
+            if updates.changed().await.is_err() {
+                break;
+            }
         }
     });
 

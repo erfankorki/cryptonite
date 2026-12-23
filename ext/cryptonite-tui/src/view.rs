@@ -3,7 +3,7 @@ use cryptonite::engine::domain::models::{
 };
 use cryptonite::engine::execute::{ExecRow, Notice};
 use cryptonite::engine::Leg;
-use cryptonite::exchange::ExchangeError;
+use cryptonite::exchange::{ExchangeError, request_log};
 use nsh_core::prelude::*;
 
 pub const DEPTH: usize = 10;
@@ -115,6 +115,23 @@ pub struct ChargeList {
     pub notices: Vec<ChargeNotice>,
 }
 
+/// One HTTP call or cancel reason.
+#[derive(Clone, Debug, PartialEq, JsObject)]
+pub struct LogRow {
+    pub time: String,
+    pub kind: String,
+    pub exchange: String,
+    pub endpoint: String,
+    pub status: String,
+    pub duration: String,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, PartialEq, JsObject)]
+pub struct LogList {
+    pub rows: Vec<LogRow>,
+}
+
 impl Default for ExecutionList {
     fn default() -> Self {
         Self { rows: Vec::new() }
@@ -125,6 +142,28 @@ impl Default for ChargeList {
     fn default() -> Self {
         Self { notices: Vec::new() }
     }
+}
+
+impl Default for LogList {
+    fn default() -> Self {
+        Self { rows: Vec::new() }
+    }
+}
+
+pub fn project_logs(board: &request_log::LogBoard) -> Vec<LogRow> {
+    board
+        .rows
+        .iter()
+        .map(|row| LogRow {
+            time: row.time.clone(),
+            kind: row.kind.clone(),
+            exchange: row.exchange.clone(),
+            endpoint: row.endpoint.clone(),
+            status: row.status.clone(),
+            duration: row.duration.clone(),
+            detail: row.detail.clone(),
+        })
+        .collect()
 }
 
 impl Default for Wallets {

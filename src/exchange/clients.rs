@@ -19,6 +19,7 @@ use super::helper::{
     bitpin_authenticate_path, bitpin_refresh_path, join_url, orderbook_path, wallet_path,
 };
 use super::market_data::MarketData;
+use super::request_log::{self, Call};
 use super::wallet_data::WalletData;
 
 const NOBITEX_WALLETS_BODY: &str = r#"{"includeDepositAddresses":false}"#;
@@ -49,13 +50,16 @@ impl MarketData for ExchangeClient {
         market: &Market,
     ) -> Result<OrderBook, ExchangeError> {
         let url = join_url(&self.base_url, &orderbook_path(self.name, market));
-        let response = client.get(url).send().await?.error_for_status()?;
+        let fetched = request_log::send(self.name, Call::OrderBook, client.get(url)).await?;
 
         match self.name {
             ExchangeName::Nobitex => {
-                let body: NobitexOrderBookResponse = response.json().await?;
+                let body: NobitexOrderBookResponse =
+                    request_log::decode_json(self.name, Call::OrderBook, &fetched)?;
                 if body.status != "ok" {
-                    return Err(ExchangeError::Api(format!("nobitex status: {}", body.status)));
+                    let detail = request_log::detail_from_body(fetched.status, &fetched.body);
+                    request_log::http_error(self.name, Call::OrderBook, fetched.status, &detail);
+                    return Err(ExchangeError::Api(detail));
                 }
                 Ok(OrderBook {
                     market: market.clone(),
@@ -64,9 +68,12 @@ impl MarketData for ExchangeClient {
                 })
             }
             ExchangeName::Wallex => {
-                let body: WallexDepthResponse = response.json().await?;
+                let body: WallexDepthResponse =
+                    request_log::decode_json(self.name, Call::OrderBook, &fetched)?;
                 if !body.success {
-                    return Err(ExchangeError::Api("wallex request failed".into()));
+                    let detail = request_log::detail_from_body(fetched.status, &fetched.body);
+                    request_log::http_error(self.name, Call::OrderBook, fetched.status, &detail);
+                    return Err(ExchangeError::Api(detail));
                 }
                 Ok(OrderBook {
                     market: market.clone(),
@@ -75,7 +82,8 @@ impl MarketData for ExchangeClient {
                 })
             }
             ExchangeName::Bitpin => {
-                let body: BitpinOrderBookResponse = response.json().await?;
+                let body: BitpinOrderBookResponse =
+                    request_log::decode_json(self.name, Call::OrderBook, &fetched)?;
                 Ok(OrderBook {
                     market: market.clone(),
                     bids: parse_string_levels(&body.bids)?,
@@ -166,19 +174,24 @@ impl ExchangeClient {
             &full_path,
             NOBITEX_WALLETS_BODY,
         )?;
-        let response = client
-            .post(join_url(&self.base_url, path))
-            .header("Content-Type", "application/json")
-            .header("Nobitex-Key", &self.auth.nobitex_api_key)
-            .header("Nobitex-Signature", signature)
-            .header("Nobitex-Timestamp", &timestamp)
-            .body(NOBITEX_WALLETS_BODY)
-            .send()
-            .await?
-            .error_for_status()?;
-        let body: NobitexWalletsResponse = response.json().await?;
+        let fetched = request_log::send(
+            self.name,
+            Call::Wallet,
+            client
+                .post(join_url(&self.base_url, path))
+                .header("Content-Type", "application/json")
+                .header("Nobitex-Key", &self.auth.nobitex_api_key)
+                .header("Nobitex-Signature", signature)
+                .header("Nobitex-Timestamp", &timestamp)
+                .body(NOBITEX_WALLETS_BODY),
+        )
+        .await?;
+        let body: NobitexWalletsResponse =
+            request_log::decode_json(self.name, Call::Wallet, &fetched)?;
         if body.status != "ok" {
-            return Err(ExchangeError::Api(format!("nobitex status: {}", body.status)));
+            let detail = request_log::detail_from_body(fetched.status, &fetched.body);
+            request_log::http_error(self.name, Call::Wallet, fetched.status, &detail);
+            return Err(ExchangeError::Api(detail));
         }
         Ok(self.wallet(
             body.wallets
@@ -191,15 +204,20 @@ impl ExchangeClient {
         if self.auth.wallex_api_key.is_empty() {
             return Err(ExchangeError::Api("missing WALLEX_API_KEY".into()));
         }
-        let response = client
-            .get(join_url(&self.base_url, wallet_path(ExchangeName::Wallex)))
-            .header("X-API-Key", &self.auth.wallex_api_key)
-            .send()
-            .await?
-            .error_for_status()?;
-        let body: WallexBalancesResponse = response.json().await?;
+        let fetched = request_log::send(
+            self.name,
+            Call::Wallet,
+            client
+                .get(join_url(&self.base_url, wallet_path(ExchangeName::Wallex)))
+                .header("X-API-Key", &self.auth.wallex_api_key),
+        )
+        .await?;
+        let body: WallexBalancesResponse =
+            request_log::decode_json(self.name, Call::Wallet, &fetched)?;
         if !body.success {
-            return Err(ExchangeError::Api("wallex request failed".into()));
+            let detail = request_log::detail_from_body(fetched.status, &fetched.body);
+            request_log::http_error(self.name, Call::Wallet, fetched.status, &detail);
+            return Err(ExchangeError::Api(detail));
         }
         Ok(self.wallet(body.result.balances.into_iter().map(|(symbol, asset)| {
             let free = (asset.value - asset.locked).max(Decimal::ZERO);
@@ -209,19 +227,19 @@ impl ExchangeClient {
 
     async fn bitpin_wallets(&self, client: &reqwest::Client) -> Result<Wallet, ExchangeError> {
         let access = self.bitpin_access(client).await?;
-        let response = bitpin_balances(client, &self.base_url, &access).await?;
-        if response.status() != reqwest::StatusCode::UNAUTHORIZED {
-            return self.bitpin_wallet(response).await;
+        let fetched = bitpin_balances(client, &self.base_url, &access, true).await?;
+        if fetched.status != 401 {
+            return self.bitpin_wallet(&fetched).await;
         }
         self.bitpin.lock().expect("bitpin token lock").take();
         let access = self.bitpin_access(client).await?;
-        let response = bitpin_balances(client, &self.base_url, &access).await?;
-        self.bitpin_wallet(response).await
+        let fetched = bitpin_balances(client, &self.base_url, &access, false).await?;
+        self.bitpin_wallet(&fetched).await
     }
 
-    async fn bitpin_wallet(&self, response: reqwest::Response) -> Result<Wallet, ExchangeError> {
-        let response = response.error_for_status()?;
-        let rows: Vec<BitpinWalletRow> = response.json().await?;
+    async fn bitpin_wallet(&self, fetched: &request_log::Fetched) -> Result<Wallet, ExchangeError> {
+        let rows: Vec<BitpinWalletRow> =
+            request_log::decode_json(self.name, Call::Wallet, fetched)?;
         Ok(self.wallet(rows.into_iter().filter_map(|row| {
             let main = row
                 .service
@@ -348,16 +366,19 @@ async fn login_bitpin(
     base: &str,
     auth: &ExchangeAuth,
 ) -> Result<BitpinTokens, ExchangeError> {
-    let response = client
-        .post(join_url(base, bitpin_authenticate_path()))
-        .json(&BitpinLogin {
-            api_key: &auth.bitpin_api_key,
-            secret_key: &auth.bitpin_secret_key,
-        })
-        .send()
-        .await?
-        .error_for_status()?;
-    let body: BitpinLoginResponse = response.json().await?;
+    let fetched = request_log::send(
+        ExchangeName::Bitpin,
+        Call::Auth,
+        client
+            .post(join_url(base, bitpin_authenticate_path()))
+            .json(&BitpinLogin {
+                api_key: &auth.bitpin_api_key,
+                secret_key: &auth.bitpin_secret_key,
+            }),
+    )
+    .await?;
+    let body: BitpinLoginResponse =
+        request_log::decode_json(ExchangeName::Bitpin, Call::Auth, &fetched)?;
     Ok(BitpinTokens {
         access_exp: jwt_exp(&body.access)?,
         refresh_exp: jwt_exp(&body.refresh)?,
@@ -371,13 +392,16 @@ async fn refresh_bitpin(
     base: &str,
     refresh: &str,
 ) -> Result<String, ExchangeError> {
-    let response = client
-        .post(join_url(base, bitpin_refresh_path()))
-        .json(&BitpinRefresh { refresh })
-        .send()
-        .await?
-        .error_for_status()?;
-    let body: BitpinRefreshResponse = response.json().await?;
+    let fetched = request_log::send(
+        ExchangeName::Bitpin,
+        Call::Auth,
+        client
+            .post(join_url(base, bitpin_refresh_path()))
+            .json(&BitpinRefresh { refresh }),
+    )
+    .await?;
+    let body: BitpinRefreshResponse =
+        request_log::decode_json(ExchangeName::Bitpin, Call::Auth, &fetched)?;
     Ok(body.access)
 }
 
@@ -385,12 +409,16 @@ async fn bitpin_balances(
     client: &reqwest::Client,
     base: &str,
     access: &str,
-) -> Result<reqwest::Response, ExchangeError> {
-    Ok(client
+    retry_unauthorized: bool,
+) -> Result<request_log::Fetched, ExchangeError> {
+    let request = client
         .get(join_url(base, wallet_path(ExchangeName::Bitpin)))
-        .header("Authorization", format!("Bearer {access}"))
-        .send()
-        .await?)
+        .header("Authorization", format!("Bearer {access}"));
+    if retry_unauthorized {
+        request_log::send_keep_unauthorized(ExchangeName::Bitpin, Call::Wallet, request).await
+    } else {
+        request_log::send(ExchangeName::Bitpin, Call::Wallet, request).await
+    }
 }
 
 #[derive(Serialize)]
