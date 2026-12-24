@@ -1,4 +1,4 @@
-import { Scroll, signal, Text, View, type Accessor } from "nsh";
+import { effect, Scroll, signal, Text, View, type Accessor } from "nsh";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "nsh/base";
 import { Feed, type Level, type OrderBooks } from "cryptonite-tui";
 
@@ -38,6 +38,17 @@ export function OrderBook(props: { board: Accessor<OrderBooks> }) {
   const baseItems = () => props.board().baseCurrencies.map((symbol) => ({ value: symbol, title: symbol }));
   const quoteItems = () =>
     props.board().quoteCurrencies.map((symbol) => ({ value: symbol, title: symbol }));
+
+  effect(() => {
+    const board = props.board();
+    if (!chosen() && board.books[0]) chosen.set(board.books[0].exchange);
+    if (board.baseCurrencies[0] && !board.baseCurrencies.includes(board.base)) {
+      void Feed.selectBase(board.baseCurrencies[0]);
+    }
+    if (board.quoteCurrencies[0] && !board.quoteCurrencies.includes(board.quote)) {
+      void Feed.selectQuote(board.quoteCurrencies[0]);
+    }
+  });
 
   return (
     <View class="flex-1 gap-2">

@@ -1,4 +1,4 @@
-import { Scroll, signal, Text, View, type Accessor } from "nsh";
+import { effect, Scroll, signal, Text, View, type Accessor } from "nsh";
 import { Dialog, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "nsh/base";
 import { Feed, type ExchangeTotal, type QuoteTotals, type Totals, type WalletRow, type Wallets } from "cryptonite-tui";
 
@@ -76,6 +76,11 @@ export function WalletPanel(props: { wallets: Accessor<Wallets>; totals: Accesso
     if (!board) return undefined;
     return quote() === "IRT" ? board.irt : board.usdt;
   };
+
+  effect(() => {
+    const list = props.wallets().wallets;
+    if (!chosen() && list[0]) chosen.set(list[0].exchange);
+  });
 
   return (
     <View class="flex-1 gap-2">
