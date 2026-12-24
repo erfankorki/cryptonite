@@ -41,6 +41,11 @@ pub fn canonical_amount(symbol: &str, amount: Decimal) -> Decimal {
     }
 }
 
+/// USDT value of one toman, from that venue's USDTIRT last price in toman.
+pub fn irt_usdt(toman_per_usdt: Decimal) -> Option<Decimal> {
+    (toman_per_usdt > Decimal::ZERO).then(|| Decimal::ONE / toman_per_usdt)
+}
+
 pub fn nobitex_dst(quote: &str) -> String {
     if is_irt(quote) {
         "rls".into()

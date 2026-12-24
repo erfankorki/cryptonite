@@ -477,10 +477,6 @@ fn value_wallet(wallet: &ExchangeWallet, prices: &HashMap<String, Decimal>) -> (
             total += amount;
             continue;
         }
-        // Totals stay in USDT. IRT cash is shown in the pane and left out of the sum.
-        if row.currency.eq_ignore_ascii_case("IRT") {
-            continue;
-        }
         match prices.get(&row.currency.to_uppercase()) {
             Some(price) => total += amount * *price,
             None if amount != Decimal::ZERO => incomplete = true,

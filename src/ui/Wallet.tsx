@@ -39,7 +39,7 @@ function shortError(error: string | undefined | null, fallback: string) {
 }
 
 function totalText(row: ExchangeTotal) {
-  if (row.status === "ready") return `${formatNumber(row.total)} USDT`;
+  if (row.status === "ready") return `${formatNumber(row.total, 2)} USDT`;
   return shortError(row.error, "Loading…");
 }
 
@@ -160,7 +160,7 @@ export function WalletPanel(props: { wallets: Accessor<Wallets>; totals: Accesso
                   <View class="flex-row gap-2 rounded-md border border-primary bg-navy p-2">
                     <Text class="flex-1 text-sm font-semibold text-foreground">Combined</Text>
                     <Text class="flex-1 text-right text-sm font-mono text-foreground">
-                      {board().combined ? `${formatNumber(board().combined)} USDT` : "Loading…"}
+                      {board().combined ? `${formatNumber(board().combined, 2)} USDT` : "Loading…"}
                     </Text>
                   </View>
                   <If when={board().incomplete}>
