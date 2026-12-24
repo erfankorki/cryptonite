@@ -34,6 +34,18 @@ function edgeClass(value: string) {
   return Number.isFinite(amount) && amount > 0 ? "text-up" : "text-foreground";
 }
 
+function execEdge(amountText: string, buyPriceText: string, sellPriceText: string, feeCostText: string) {
+  const amount = parseDec(amountText);
+  const ask = parseDec(buyPriceText);
+  const bid = parseDec(sellPriceText);
+  const fee = parseDec(feeCostText);
+  if (amount === null || ask === null || bid === null || fee === null || ask === 0) {
+    return { net: "", gain: "" };
+  }
+  const net = ((bid - ask) / ask) * 100 - fee;
+  return { net: String(net), gain: String((ask * amount * net) / 100) };
+}
+
 function OpportunityRow(props: {
   row: Accessor<Opportunity>;
   dryRun: boolean;
@@ -81,6 +93,7 @@ function OpportunityRow(props: {
 
 function LegForm(props: {
   title: string;
+  side: "Buy" | "Sell";
   amountUnit: string;
   quote: string;
   amount: Accessor<string>;
@@ -90,29 +103,33 @@ function LegForm(props: {
   onTotal: (value: string) => void;
   onPrice: (value: string) => void;
 }) {
+  const sideClass = props.side === "Buy" ? "text-sm font-semibold text-up" : "text-sm font-semibold text-down";
   return (
     <View class="flex-1 gap-1 rounded-md border border-border bg-card p-2">
-      <Text class="text-sm font-semibold text-foreground">{props.title}</Text>
+      <View class="flex-row items-center gap-2">
+        <Text class="text-sm font-semibold text-foreground">{props.title}</Text>
+        <Text class={sideClass}>{props.side}</Text>
+      </View>
       <Text class="text-xs text-muted-foreground">{`Amount (${props.amountUnit})`}</Text>
       <Input
         class={fieldClass}
         value={props.amount()}
         onChange={({ value }) => props.onAmount(value)}
-        accessibilityLabel={`${props.title} amount`}
+        accessibilityLabel={`${props.title} ${props.side} amount`}
       />
       <Text class="text-xs text-muted-foreground">{`Total (${props.quote})`}</Text>
       <Input
         class={fieldClass}
         value={props.total()}
         onChange={({ value }) => props.onTotal(value)}
-        accessibilityLabel={`${props.title} total`}
+        accessibilityLabel={`${props.title} ${props.side} total`}
       />
       <Text class="text-xs text-muted-foreground">{`Price (${props.quote})`}</Text>
       <Input
         class={fieldClass}
         value={props.price()}
         onChange={({ value }) => props.onPrice(value)}
-        accessibilityLabel={`${props.title} price`}
+        accessibilityLabel={`${props.title} ${props.side} price`}
       />
     </View>
   );
@@ -131,6 +148,8 @@ export function Opportunities(props: { board: Accessor<OrderBooks>; dryRun: Acce
   const sellTotal = signal("");
   const buyPrice = signal("");
   const sellPrice = signal("");
+  const feeCost = signal("");
+  const edge = () => execEdge(buyAmount(), buyPrice(), sellPrice(), feeCost());
 
   const syncFromAmount = (amountText: string) => {
     buyAmount.set(amountText);
@@ -172,6 +191,7 @@ export function Opportunities(props: { board: Accessor<OrderBooks>; dryRun: Acce
       sellPrice.set(ticket.sellPrice);
       buyTotal.set(ticket.buyTotal);
       sellTotal.set(ticket.sellTotal);
+      feeCost.set(ticket.feeCost);
       open.set(true);
     } catch (err) {
       error.set(String(err));
@@ -255,6 +275,7 @@ export function Opportunities(props: { board: Accessor<OrderBooks>; dryRun: Acce
           <View class="flex-row gap-2">
             <LegForm
               title={`${buy()} ${base()}/${quote()}`}
+              side="Buy"
               amountUnit={base()}
               quote={quote()}
               amount={buyAmount}
@@ -271,6 +292,7 @@ export function Opportunities(props: { board: Accessor<OrderBooks>; dryRun: Acce
             />
             <LegForm
               title={`${sell()} ${base()}/${quote()}`}
+              side="Sell"
               amountUnit={base()}
               quote={quote()}
               amount={sellAmount}
@@ -285,6 +307,16 @@ export function Opportunities(props: { board: Accessor<OrderBooks>; dryRun: Acce
                 if (amount !== null && price !== null) sellTotal.set(decText(amount * price));
               }}
             />
+          </View>
+          <View class="flex-row items-center gap-4">
+            <Text class="text-xs text-muted-foreground">Net %</Text>
+            <Text class={`text-sm font-mono ${edgeClass(edge().net)}`}>
+              {formatNumber(edge().net, 2)}
+            </Text>
+            <Text class="text-xs text-muted-foreground">{`Gain (${quote()})`}</Text>
+            <Text class={`text-sm font-mono ${edgeClass(edge().gain)}`}>
+              {formatNumber(edge().gain)}
+            </Text>
           </View>
           <If when={Boolean(error())}>
             <Text class={errorClass}>{error()}</Text>

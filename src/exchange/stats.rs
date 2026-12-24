@@ -19,6 +19,9 @@ impl ExchangeClient {
         if self.name == ExchangeName::Ramzinex {
             return super::ramzinex::usdt_prices(client, &self.public_url).await;
         }
+        if self.name == ExchangeName::Tabdeal {
+            return tabdeal_prices(client, &self.base_url).await;
+        }
         let fetched = request_log::send(
             self.name,
             Call::Stats,
@@ -31,8 +34,68 @@ impl ExchangeClient {
             ExchangeName::Wallex => wallex_prices(&payload, self.name, fetched.status),
             ExchangeName::Bitpin => Ok(bitpin_prices(&payload)),
             ExchangeName::Ramzinex => unreachable!("ramzinex stats use the public catalog"),
+            ExchangeName::Tabdeal => unreachable!("tabdeal stats use last trades"),
         }
     }
+}
+
+/// Cryptonite's watched bases. Tabdeal has no ticker; last trade prices these.
+const TABDEAL_PRICE_BASES: &[&str] = &[
+    "BTC", "ETH", "DOGE", "TRX", "ADA", "LTC", "XRP", "USOON", "SLVON", "COPXON",
+];
+
+async fn tabdeal_prices(
+    client: &reqwest::Client,
+    base: &str,
+) -> Result<HashMap<String, Decimal>, ExchangeError> {
+    let fetched = request_log::send(
+        ExchangeName::Tabdeal,
+        Call::Stats,
+        client.get(join_url(base, super::helper::stats_path(ExchangeName::Tabdeal))),
+    )
+    .await?;
+    let payload: Value = request_log::decode_json(ExchangeName::Tabdeal, Call::Stats, &fetched)?;
+    let Some(rows) = payload.as_array() else {
+        return Ok(HashMap::new());
+    };
+    let mut listed = HashMap::new();
+    for row in rows {
+        let quote = row.get("quoteAsset").and_then(Value::as_str).unwrap_or("");
+        if !quote.eq_ignore_ascii_case("USDT") {
+            continue;
+        }
+        let Some(asset) = row.get("baseAsset").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(symbol) = row.get("symbol").and_then(Value::as_str) else {
+            continue;
+        };
+        listed.insert(asset.to_uppercase(), symbol.to_string());
+    }
+    let mut prices = HashMap::new();
+    prices.insert("USDT".into(), Decimal::ONE);
+    for asset in TABDEAL_PRICE_BASES {
+        let Some(symbol) = listed.get(*asset) else {
+            continue;
+        };
+        let path = format!("r/api/v1/trades?symbol={symbol}&limit=1");
+        let fetched = request_log::send(
+            ExchangeName::Tabdeal,
+            Call::Stats,
+            client.get(join_url(base, &path)),
+        )
+        .await?;
+        let trades: Value = request_log::decode_json(ExchangeName::Tabdeal, Call::Stats, &fetched)?;
+        if let Some(price) = trades
+            .as_array()
+            .and_then(|rows| rows.first())
+            .and_then(|row| row.get("price"))
+            .and_then(parse_decimal)
+        {
+            prices.insert((*asset).to_string(), price);
+        }
+    }
+    Ok(prices)
 }
 
 fn nobitex_prices(

@@ -65,7 +65,8 @@ impl Feed {
         let board = global::<OrderBooks>();
         if board.with_untracked(|board| board.base != base && board.base_currencies.contains(&base))
         {
-            let next = market(base.clone());
+            let quote = board.with_untracked(|board| board.quote.clone());
+            let next = market(base.clone(), quote);
             live.selection.send_replace(Arc::clone(&next));
             let _ = live.intents.send_replace(Intent {
                 market: (*next).clone(),
@@ -73,6 +74,28 @@ impl Feed {
             });
             board.update(|board| {
                 board.base = base;
+                board.books = view::initial();
+                board.opportunities.clear();
+            });
+        }
+        Ok(())
+    }
+
+    pub fn select_quote(quote: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        let live = ensure_feed()?;
+        let board = global::<OrderBooks>();
+        if board.with_untracked(|board| {
+            board.quote != quote && board.quote_currencies.contains(&quote)
+        }) {
+            let base = board.with_untracked(|board| board.base.clone());
+            let next = market(base, quote.clone());
+            live.selection.send_replace(Arc::clone(&next));
+            let _ = live.intents.send_replace(Intent {
+                market: (*next).clone(),
+                legs: Vec::new(),
+            });
+            board.update(|board| {
+                board.quote = quote;
                 board.books = view::initial();
                 board.opportunities.clear();
             });
@@ -179,7 +202,7 @@ fn ensure_feed() -> Result<Live, String> {
     let fees = settings.trade_fees;
     let min_net = settings.arbitrage.min_net_percent;
     let config_dryrun = settings.dryrun;
-    let (selection, receiver) = watch::channel(market(view::DEFAULT_BASE.into()));
+    let (selection, receiver) = watch::channel(market(view::DEFAULT_BASE.into(), view::QUOTE.into()));
     let (totals_open, totals_watch) = watch::channel(false);
     let boards = feed::start(settings, receiver, totals_watch).map_err(|err| err.to_string())?;
     let mut updates = boards.books;
@@ -199,7 +222,7 @@ fn ensure_feed() -> Result<Live, String> {
     let current = selection.clone();
     let board = global::<OrderBooks>();
     spawn(async move {
-        let mut prints: [Option<CachedBook>; 4] = [None, None, None, None];
+        let mut prints: [Option<CachedBook>; 5] = [None, None, None, None, None];
         while let Some(feed::Update {
             market,
             name,
@@ -248,7 +271,7 @@ fn ensure_feed() -> Result<Live, String> {
     let wallets = global::<Wallets>();
     let totals = global::<Totals>();
     spawn(async move {
-        let mut stats: [view::ExchangeStats; 4] = Default::default();
+        let mut stats: [view::ExchangeStats; 5] = Default::default();
         let mut totals_watch = totals_open.subscribe();
         loop {
             tokio::select! {
@@ -315,7 +338,7 @@ struct CachedBook {
 }
 
 fn snapshots<'a>(
-    prints: &'a [Option<CachedBook>; 4],
+    prints: &'a [Option<CachedBook>; 5],
     market: &Arc<Market>,
 ) -> Vec<BookSnapshot<'a>> {
     prints
@@ -334,12 +357,10 @@ fn snapshots<'a>(
         .collect()
 }
 
-fn market(base: String) -> Arc<Market> {
+fn market(base: String, quote: String) -> Arc<Market> {
     Arc::new(Market {
         base: Coin { symbol: base },
-        quote: Coin {
-            symbol: view::QUOTE.into(),
-        },
+        quote: Coin { symbol: quote },
     })
 }
 

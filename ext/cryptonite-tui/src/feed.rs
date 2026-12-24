@@ -3,7 +3,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use cryptonite::config::Settings;
+use cryptonite::config::{Settings, TradeFees};
 use cryptonite::engine::domain::models::{ExchangeName, Market, Order, OrderBook, Wallet};
 use cryptonite::engine::execute::{
     self, AttemptId, ExecRow, Intent, Notice, PairKey,
@@ -103,7 +103,7 @@ pub fn start(
                     .expect("cryptonite http client");
                 let trade_settings = settings.clone();
                 let trade_client = client.clone();
-                let (wallet_watch, wallet_rx_exec) = watch::channel([None, None, None, None]);
+                let (wallet_watch, wallet_rx_exec) = watch::channel([None, None, None, None, None]);
                 tokio::spawn(supervise(
                     trade_settings,
                     trade_client,
@@ -250,6 +250,7 @@ struct Venues {
     wallex: Arc<ExchangeClient>,
     bitpin: Arc<ExchangeClient>,
     ramzinex: Arc<ExchangeClient>,
+    tabdeal: Arc<ExchangeClient>,
 }
 
 impl Venues {
@@ -259,6 +260,7 @@ impl Venues {
             wallex: Arc::new(ExchangeClient::from_settings(ExchangeName::Wallex, settings)),
             bitpin: Arc::new(ExchangeClient::from_settings(ExchangeName::Bitpin, settings)),
             ramzinex: Arc::new(ExchangeClient::from_settings(ExchangeName::Ramzinex, settings)),
+            tabdeal: Arc::new(ExchangeClient::from_settings(ExchangeName::Tabdeal, settings)),
         }
     }
 
@@ -268,6 +270,7 @@ impl Venues {
             ExchangeName::Wallex => Arc::clone(&self.wallex),
             ExchangeName::Bitpin => Arc::clone(&self.bitpin),
             ExchangeName::Ramzinex => Arc::clone(&self.ramzinex),
+            ExchangeName::Tabdeal => Arc::clone(&self.tabdeal),
         }
     }
 }
@@ -290,7 +293,7 @@ async fn supervise(
     mut manuals: mpsc::Receiver<Manual>,
     board: watch::Sender<Board>,
     mut halt: watch::Receiver<bool>,
-    wallet_watch: watch::Receiver<[Option<Wallet>; 4]>,
+    wallet_watch: watch::Receiver<[Option<Wallet>; 5]>,
 ) {
     let config_dryrun = settings.dryrun;
     let venues = Venues::new(&settings);
@@ -374,6 +377,7 @@ async fn supervise(
                             &sell,
                             &steps,
                             &wallets,
+                            &settings.trade_fees,
                             &mut notices,
                             &muted,
                         );
@@ -437,6 +441,7 @@ async fn load_steps(
         settings.exchanges.url(ExchangeName::Wallex),
         settings.exchanges.url(ExchangeName::Bitpin),
         settings.exchanges.public_url(ExchangeName::Ramzinex),
+        settings.exchanges.url(ExchangeName::Tabdeal),
     )
     .await;
     *loaded = true;
@@ -447,7 +452,7 @@ async fn consider(
     venues: &Venues,
     http: &reqwest::Client,
     steps: &Steps,
-    wallets: &[Option<Wallet>; 4],
+    wallets: &[Option<Wallet>; 5],
     in_flight: &mut HashMap<PairKey, AttemptId>,
     notices: &mut Vec<Notice>,
     muted: &[Mute],
@@ -544,7 +549,8 @@ fn preview_manual(
     buy: &str,
     sell: &str,
     steps: &Steps,
-    wallets: &[Option<Wallet>; 4],
+    wallets: &[Option<Wallet>; 5],
+    fees: &TradeFees,
     notices: &mut Vec<Notice>,
     muted: &[Mute],
 ) -> Result<ManualTicket, String> {
@@ -589,6 +595,7 @@ fn preview_manual(
         sell_price: view::text(leg.bid),
         buy_total: view::text(amount * leg.ask),
         sell_total: view::text(amount * leg.bid),
+        fee_cost: view::text(fees.fee(leg.buy) + fees.fee(leg.sell)),
     })
 }
 
@@ -689,6 +696,7 @@ fn slot(name: ExchangeName) -> usize {
         ExchangeName::Wallex => 1,
         ExchangeName::Bitpin => 2,
         ExchangeName::Ramzinex => 3,
+        ExchangeName::Tabdeal => 4,
     }
 }
 

@@ -9,10 +9,17 @@ pub enum ExchangeName {
     Wallex,
     Bitpin,
     Ramzinex,
+    Tabdeal,
 }
 
 impl ExchangeName {
-    pub const ALL: [ExchangeName; 4] = [Self::Nobitex, Self::Wallex, Self::Bitpin, Self::Ramzinex];
+    pub const ALL: [ExchangeName; 5] = [
+        Self::Nobitex,
+        Self::Wallex,
+        Self::Bitpin,
+        Self::Ramzinex,
+        Self::Tabdeal,
+    ];
 }
 
 pub struct Exchange {

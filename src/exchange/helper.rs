@@ -1,10 +1,74 @@
+use rust_decimal::Decimal;
+
 use crate::engine::domain::models::{ExchangeName, Market};
+
+pub fn is_irt(quote: &str) -> bool {
+    quote.eq_ignore_ascii_case("IRT")
+}
+
+pub fn rial_irt(exchange: ExchangeName, market: &Market) -> bool {
+    matches!(exchange, ExchangeName::Nobitex | ExchangeName::Ramzinex) && is_irt(&market.quote.symbol)
+}
+
+/// Engine and UI prices are toman. Nobitex and Ramzinex speak rial on the wire.
+pub fn from_wire_price(exchange: ExchangeName, market: &Market, price: Decimal) -> Decimal {
+    if rial_irt(exchange, market) {
+        price / Decimal::from(10)
+    } else {
+        price
+    }
+}
+
+pub fn to_wire_price(exchange: ExchangeName, market: &Market, price: Decimal) -> Decimal {
+    if rial_irt(exchange, market) {
+        price * Decimal::from(10)
+    } else {
+        price
+    }
+}
+
+pub fn canonical_coin(symbol: &str) -> String {
+    match symbol.to_uppercase().as_str() {
+        "RLS" | "IRR" | "TMN" | "IRT" => "IRT".into(),
+        other => other.into(),
+    }
+}
+
+pub fn canonical_amount(symbol: &str, amount: Decimal) -> Decimal {
+    match symbol.to_uppercase().as_str() {
+        "RLS" | "IRR" => amount / Decimal::from(10),
+        _ => amount,
+    }
+}
+
+pub fn nobitex_dst(quote: &str) -> String {
+    if is_irt(quote) {
+        "rls".into()
+    } else {
+        quote.to_lowercase()
+    }
+}
+
+pub fn ramzinex_pair_key(base: &str, quote: &str) -> String {
+    format!("{}_{}", base.to_uppercase(), quote.to_uppercase())
+}
+
+/// Catalog quote for a Ramzinex pair. IRR is stored as IRT.
+pub fn ramzinex_quote(quote_en: &str) -> Option<&'static str> {
+    if quote_en.eq_ignore_ascii_case("usdt") {
+        Some("USDT")
+    } else if quote_en.eq_ignore_ascii_case("irr") {
+        Some("IRT")
+    } else {
+        None
+    }
+}
 
 pub fn market_param(exchange: ExchangeName, market: &Market) -> String {
     let base = market.base.symbol.to_uppercase();
     let quote = match exchange {
         ExchangeName::Wallex => {
-            if market.quote.symbol.eq_ignore_ascii_case("IRT") {
+            if is_irt(&market.quote.symbol) {
                 "TMN".to_string()
             } else {
                 market.quote.symbol.to_uppercase()
@@ -13,6 +77,7 @@ pub fn market_param(exchange: ExchangeName, market: &Market) -> String {
         ExchangeName::Nobitex => market.quote.symbol.to_uppercase(),
         ExchangeName::Bitpin => market.quote.symbol.to_uppercase(),
         ExchangeName::Ramzinex => market.quote.symbol.to_uppercase(),
+        ExchangeName::Tabdeal => market.quote.symbol.to_uppercase(),
     };
 
     match exchange {
@@ -20,6 +85,7 @@ pub fn market_param(exchange: ExchangeName, market: &Market) -> String {
         ExchangeName::Nobitex => format!("{base}{quote}"),
         ExchangeName::Wallex => format!("{base}{quote}"),
         ExchangeName::Ramzinex => base,
+        ExchangeName::Tabdeal => format!("{base}{quote}"),
     }
 }
 
@@ -30,6 +96,7 @@ pub fn wallet_path(exchange: ExchangeName) -> &'static str {
         // ponytail: Bitpin's max page is 200. One call, no follow-up pages.
         ExchangeName::Bitpin => "api/v1/wlt/wallets/?service=main&limit=200",
         ExchangeName::Ramzinex => "users/me/funds/summaryDesktop",
+        ExchangeName::Tabdeal => "r/api/v1/account",
     }
 }
 
@@ -47,6 +114,7 @@ pub fn stats_path(exchange: ExchangeName) -> &'static str {
         ExchangeName::Wallex => "v1/markets",
         ExchangeName::Bitpin => "api/v1/mkt/tickers/",
         ExchangeName::Ramzinex => "pairs",
+        ExchangeName::Tabdeal => "r/api/v1/exchangeInfo",
     }
 }
 
@@ -57,6 +125,7 @@ pub fn orderbook_path(exchange: ExchangeName, market: &Market) -> String {
         ExchangeName::Wallex => format!("v1/depth?symbol={param}"),
         ExchangeName::Bitpin => format!("api/v1/mth/orderbook/{param}/"),
         ExchangeName::Ramzinex => format!("orderbooks/{param}/buys_sells"),
+        ExchangeName::Tabdeal => format!("r/api/v1/depth?symbol={param}"),
     }
 }
 

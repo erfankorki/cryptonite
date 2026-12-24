@@ -1,4 +1,4 @@
-//! Ramzinex public catalog: USDT pair ids, steps, last prices, and currency symbols.
+//! Ramzinex public catalog: pair ids, steps, last prices, and currency symbols.
 
 use std::collections::HashMap;
 use std::str::FromStr;
@@ -11,7 +11,10 @@ use crate::engine::domain::models::{ExchangeName, Market, OrderBook, OrderBookIt
 use crate::engine::execute::Step;
 
 use super::error::ExchangeError;
-use super::helper::{join_url, ramzinex_currencies_path, ramzinex_orderbook_path};
+use super::helper::{
+    from_wire_price, join_url, ramzinex_currencies_path, ramzinex_orderbook_path, ramzinex_pair_key,
+    ramzinex_quote,
+};
 use super::request_log::{self, Call};
 
 static CATALOG: Mutex<Option<Catalog>> = Mutex::new(None);
@@ -34,21 +37,15 @@ pub async fn pair_id(
     public_url: &str,
     market: &Market,
 ) -> Result<u64, ExchangeError> {
-    if !market.quote.symbol.eq_ignore_ascii_case("USDT") {
-        return Err(ExchangeError::Api(format!(
-            "ramzinex has no USDT pair for {}",
-            market.base.symbol
-        )));
-    }
     let catalog = catalog(client, public_url).await?;
     catalog
         .pairs
-        .get(&market.base.symbol.to_uppercase())
+        .get(&ramzinex_pair_key(&market.base.symbol, &market.quote.symbol))
         .map(|pair| pair.pair_id)
         .ok_or_else(|| {
             ExchangeError::Api(format!(
-                "ramzinex has no USDT pair for {}",
-                market.base.symbol
+                "ramzinex has no {} pair for {}",
+                market.quote.symbol, market.base.symbol
             ))
         })
 }
@@ -61,7 +58,7 @@ pub async fn steps(
     Ok(catalog
         .pairs
         .into_iter()
-        .map(|(base, pair)| (base, pair.step))
+        .map(|(key, pair)| (key, pair.step))
         .collect())
 }
 
@@ -73,7 +70,10 @@ pub async fn usdt_prices(
     Ok(catalog
         .pairs
         .into_iter()
-        .filter_map(|(base, pair)| pair.last.map(|price| (base, price)))
+        .filter_map(|(key, pair)| {
+            let base = key.strip_suffix("_USDT")?;
+            pair.last.map(|price| (base.to_string(), price))
+        })
         .collect())
 }
 
@@ -108,8 +108,8 @@ pub async fn order_book(
     let data = payload.get("data").cloned().unwrap_or(Value::Null);
     Ok(OrderBook {
         market: market.clone(),
-        bids: parse_levels(data.get("buys"))?,
-        asks: parse_levels(data.get("sells"))?,
+        bids: parse_levels(data.get("buys"), market)?,
+        asks: parse_levels(data.get("sells"), market)?,
     })
 }
 
@@ -159,10 +159,9 @@ async fn load_catalog(client: &reqwest::Client, public_url: &str) -> Result<Cata
         {
             continue;
         }
-        let quote = symbol_en(row.get("quote_currency_symbol"));
-        if !quote.eq_ignore_ascii_case("usdt") {
+        let Some(quote) = ramzinex_quote(&symbol_en(row.get("quote_currency_symbol"))) else {
             continue;
-        }
+        };
         let base = symbol_en(row.get("base_currency_symbol")).to_uppercase();
         let Some(pair_id) = row.get("pair_id").and_then(Value::as_u64) else {
             continue;
@@ -171,7 +170,7 @@ async fn load_catalog(client: &reqwest::Client, public_url: &str) -> Result<Cata
             continue;
         }
         pairs.insert(
-            base,
+            ramzinex_pair_key(&base, quote),
             PairMeta {
                 pair_id,
                 last: row
@@ -180,8 +179,21 @@ async fn load_catalog(client: &reqwest::Client, public_url: &str) -> Result<Cata
                     .or_else(|| row.get("sell").and_then(parse_decimal)),
                 step: Step {
                     decimals: u32_field(row, "base_precision").unwrap_or(8).min(12),
-                    tick: u32_field(row, "price_precision"),
-                    quote_dp: u32_field(row, "quote_precision"),
+                    // Book prices are toman after /10, so one extra decimal keeps the rial tick.
+                    tick: u32_field(row, "price_precision").map(|tick| {
+                        if quote == "IRT" {
+                            tick.saturating_add(1)
+                        } else {
+                            tick
+                        }
+                    }),
+                    quote_dp: u32_field(row, "quote_precision").map(|places| {
+                        if quote == "IRT" {
+                            places.saturating_add(1)
+                        } else {
+                            places
+                        }
+                    }),
                     min_qty: Decimal::ZERO,
                     min_notional: Decimal::ZERO,
                 },
@@ -217,7 +229,7 @@ async fn load_catalog(client: &reqwest::Client, public_url: &str) -> Result<Cata
     Ok(Catalog { pairs, currencies })
 }
 
-fn parse_levels(rows: Option<&Value>) -> Result<Vec<OrderBookItem>, ExchangeError> {
+fn parse_levels(rows: Option<&Value>, market: &Market) -> Result<Vec<OrderBookItem>, ExchangeError> {
     let Some(rows) = rows.and_then(Value::as_array) else {
         return Ok(Vec::new());
     };
@@ -230,7 +242,10 @@ fn parse_levels(rows: Option<&Value>) -> Result<Vec<OrderBookItem>, ExchangeErro
         else {
             continue;
         };
-        levels.push(OrderBookItem { price, quantity });
+        levels.push(OrderBookItem {
+            price: from_wire_price(ExchangeName::Ramzinex, market, price),
+            quantity,
+        });
     }
     Ok(levels)
 }

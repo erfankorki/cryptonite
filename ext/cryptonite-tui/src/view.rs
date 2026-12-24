@@ -18,6 +18,7 @@ const BASE_CURRENCIES: &[&str] = &[
     DEFAULT_BASE, "ETH", "DOGE", "TRX", "ADA", "LTC", "XRP", "USOON", "SLVON", "COPXON",
 ];
 pub const QUOTE: &str = "USDT";
+pub const QUOTES: &[&str] = &[QUOTE, "IRT"];
 
 /// No fetch yet, rows ready to draw, or the last fetch failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PropEnum)]
@@ -74,6 +75,8 @@ pub struct ManualTicket {
     pub sell_price: String,
     pub buy_total: String,
     pub sell_total: String,
+    /// Buy fee plus sell fee, in percent points. The dialog recomputes net from this.
+    pub fee_cost: String,
 }
 
 #[derive(Clone, Debug, PartialEq, JsObject)]
@@ -81,6 +84,7 @@ pub struct OrderBooks {
     pub base: String,
     pub quote: String,
     pub base_currencies: Vec<String>,
+    pub quote_currencies: Vec<String>,
     pub books: Vec<Book>,
     pub opportunities: Vec<Opportunity>,
 }
@@ -240,6 +244,7 @@ impl Default for OrderBooks {
                 .iter()
                 .map(|&symbol| symbol.into())
                 .collect(),
+            quote_currencies: QUOTES.iter().map(|&symbol| symbol.into()).collect(),
             books: initial(),
             opportunities: Vec::new(),
         }
@@ -358,7 +363,7 @@ pub fn project_wallet(name: ExchangeName, result: &Result<Wallet, ExchangeError>
             error: None,
             rows: BASE_CURRENCIES
                 .iter()
-                .chain(std::iter::once(&QUOTE))
+                .chain(QUOTES.iter())
                 .map(|symbol| WalletRow {
                     currency: (*symbol).into(),
                     amount: wallet
@@ -399,7 +404,7 @@ pub fn apply_stats(slot: &mut ExchangeStats, result: &Result<HashMap<String, Dec
     }
 }
 
-pub fn project_totals(wallets: &Wallets, stats: &[ExchangeStats; 4]) -> Totals {
+pub fn project_totals(wallets: &Wallets, stats: &[ExchangeStats; 5]) -> Totals {
     let exchanges: Vec<ExchangeTotal> = wallets
         .wallets
         .iter()
@@ -470,6 +475,10 @@ fn value_wallet(wallet: &ExchangeWallet, prices: &HashMap<String, Decimal>) -> (
         let amount = Decimal::from_str(&row.amount).unwrap_or(Decimal::ZERO);
         if row.currency.eq_ignore_ascii_case(QUOTE) {
             total += amount;
+            continue;
+        }
+        // Totals stay in USDT. IRT cash is shown in the pane and left out of the sum.
+        if row.currency.eq_ignore_ascii_case("IRT") {
             continue;
         }
         match prices.get(&row.currency.to_uppercase()) {

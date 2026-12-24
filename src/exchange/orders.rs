@@ -18,7 +18,7 @@ use crate::engine::Leg;
 
 use super::clients::{nobitex_signature, unix_secs, ExchangeClient};
 use super::error::ExchangeError;
-use super::helper::{join_url, market_param};
+use super::helper::{join_url, market_param, nobitex_dst, ramzinex_pair_key, to_wire_price};
 use super::ramzinex;
 use super::request_log::{self, Call};
 
@@ -54,6 +54,7 @@ pub struct Steps {
     wallex: HashMap<String, Step>,
     bitpin: HashMap<String, Step>,
     ramzinex: HashMap<String, Step>,
+    tabdeal: HashMap<String, Step>,
 }
 
 impl Steps {
@@ -62,17 +63,26 @@ impl Steps {
             wallex: HashMap::new(),
             bitpin: HashMap::new(),
             ramzinex: HashMap::new(),
+            tabdeal: HashMap::new(),
         }
     }
 
-    pub async fn load(client: &reqwest::Client, wallex: &str, bitpin: &str, ramzinex: &str) -> Self {
+    pub async fn load(
+        client: &reqwest::Client,
+        wallex: &str,
+        bitpin: &str,
+        ramzinex: &str,
+        tabdeal: &str,
+    ) -> Self {
         let wallex = wallex_steps(client, wallex).await.unwrap_or_default();
         let bitpin = bitpin_steps(client, bitpin).await.unwrap_or_default();
         let ramzinex = ramzinex::steps(client, ramzinex).await.unwrap_or_default();
+        let tabdeal = tabdeal_steps(client, tabdeal).await.unwrap_or_default();
         Self {
             wallex,
             bitpin,
             ramzinex,
+            tabdeal,
         }
     }
 
@@ -82,7 +92,11 @@ impl Steps {
             ExchangeName::Nobitex => None,
             ExchangeName::Wallex => self.wallex.get(&symbol).copied(),
             ExchangeName::Bitpin => self.bitpin.get(&symbol).copied(),
-            ExchangeName::Ramzinex => self.ramzinex.get(&symbol).copied(),
+            ExchangeName::Ramzinex => self
+                .ramzinex
+                .get(&ramzinex_pair_key(&market.base.symbol, &market.quote.symbol))
+                .copied(),
+            ExchangeName::Tabdeal => self.tabdeal.get(&symbol).copied(),
         }
     }
 }
@@ -303,15 +317,16 @@ impl Trade for ExchangeClient {
         price: Decimal,
     ) -> Result<Order, ExchangeError> {
         let mut order = open_order(attempt_id, self.name, market, side, quantity, price);
+        let wire_price = to_wire_price(self.name, market, price);
         match self.name {
             ExchangeName::Nobitex => {
                 let body = json!({
                     "type": side_word(side),
                     "execution": "limit",
                     "srcCurrency": market.base.symbol.to_lowercase(),
-                    "dstCurrency": market.quote.symbol.to_lowercase(),
+                    "dstCurrency": nobitex_dst(&market.quote.symbol),
                     "amount": quantity.normalize().to_string(),
-                    "price": price.normalize().to_string(),
+                    "price": wire_price.normalize().to_string(),
                     "clientOrderId": order.client_id,
                 });
                 let payload = self.nobitex_post(client, Call::Order, "market/orders/add", &body).await?.payload;
@@ -329,7 +344,7 @@ impl Trade for ExchangeClient {
                     "symbol": market_param(self.name, market),
                     "type": "LIMIT",
                     "side": side_word(side).to_uppercase(),
-                    "price": price.normalize().to_string(),
+                    "price": wire_price.normalize().to_string(),
                     "quantity": quantity.normalize().to_string(),
                     "client_id": order.client_id,
                 });
@@ -346,7 +361,7 @@ impl Trade for ExchangeClient {
                     "symbol": market_param(self.name, market),
                     "type": "limit",
                     "side": side_word(side),
-                    "price": price.normalize().to_string(),
+                    "price": wire_price.normalize().to_string(),
                     "base_amount": quantity.normalize().to_string(),
                     "identifier": order.client_id,
                 });
@@ -360,7 +375,7 @@ impl Trade for ExchangeClient {
                 let body = json!({
                     "pair_id": pair_id,
                     "amount": json_number(quantity)?,
-                    "price": json_number(price)?,
+                    "price": json_number(wire_price)?,
                     "type": side_word(side),
                 });
                 let token = self.ramzinex_access(client).await?;
@@ -381,6 +396,26 @@ impl Trade for ExchangeClient {
                     .pointer("/data/order_id")
                     .map(text_value)
                     .unwrap_or_default();
+            }
+            ExchangeName::Tabdeal => {
+                let payload = self
+                    .tabdeal_send(
+                        client,
+                        Call::Order,
+                        reqwest::Method::POST,
+                        "api/v1/order",
+                        vec![
+                            ("symbol".into(), market_param(self.name, market)),
+                            ("side".into(), side_word(side).to_uppercase()),
+                            ("type".into(), "LIMIT".into()),
+                            ("quantity".into(), quantity.normalize().to_string()),
+                            ("price".into(), wire_price.normalize().to_string()),
+                            ("newClientOrderId".into(), order.client_id.clone()),
+                        ],
+                    )
+                    .await?;
+                apply_fill(&mut order, &payload, "executedQty", tabdeal_closed(&payload));
+                order.exchange_order_id = text_field(&payload, "orderId");
             }
         }
         if order.exchange_order_id.is_empty() {
@@ -437,6 +472,18 @@ impl Trade for ExchangeClient {
                 let row = reply.payload.get("data").cloned().unwrap_or(reply.payload);
                 apply_fill(&mut order, &row, "filled_nr", ramzinex_closed(&row));
             }
+            ExchangeName::Tabdeal => {
+                let payload = self
+                    .tabdeal_send(
+                        client,
+                        Call::Status,
+                        reqwest::Method::GET,
+                        "r/api/v1/order",
+                        tabdeal_order_params(&order),
+                    )
+                    .await?;
+                apply_fill(&mut order, &payload, "executedQty", tabdeal_closed(&payload));
+            }
         }
         Ok(order)
     }
@@ -490,6 +537,21 @@ impl Trade for ExchangeClient {
                     None,
                 )
                 .await;
+                if sent.is_err() {
+                    return self.order_status(client, &order).await;
+                }
+                return self.order_status(client, &order).await;
+            }
+            ExchangeName::Tabdeal => {
+                let sent = self
+                    .tabdeal_send(
+                        client,
+                        Call::Cancel,
+                        reqwest::Method::DELETE,
+                        "api/v1/order",
+                        tabdeal_order_params(&order),
+                    )
+                    .await;
                 if sent.is_err() {
                     return self.order_status(client, &order).await;
                 }
@@ -723,6 +785,23 @@ fn ramzinex_closed(row: &Value) -> bool {
     )
 }
 
+fn tabdeal_closed(row: &Value) -> bool {
+    matches!(
+        row.get("status").and_then(Value::as_str),
+        Some("FILLED" | "CANCELED" | "REJECTED")
+    )
+}
+
+fn tabdeal_order_params(order: &Order) -> Vec<(String, String)> {
+    let mut params = vec![("symbol".into(), market_param(order.exchange, &order.market))];
+    if order.exchange_order_id.parse::<u64>().ok().filter(|id| *id > 0).is_some() {
+        params.push(("orderId".into(), order.exchange_order_id.clone()));
+    } else {
+        params.push(("origClientOrderId".into(), order.client_id.clone()));
+    }
+    params
+}
+
 fn nobitex_lookup(order: &Order) -> Value {
     match order.exchange_order_id.parse::<u64>() {
         Ok(id) if id > 0 => json!({ "id": id }),
@@ -842,4 +921,62 @@ async fn bitpin_steps(client: &reqwest::Client, base: &str) -> Result<HashMap<St
         );
     }
     Ok(steps)
+}
+
+async fn tabdeal_steps(client: &reqwest::Client, base: &str) -> Result<HashMap<String, Step>, ExchangeError> {
+    let fetched = request_log::send(
+        ExchangeName::Tabdeal,
+        Call::Markets,
+        client.get(join_url(base, "r/api/v1/exchangeInfo")),
+    )
+    .await?;
+    let payload: Value = request_log::decode_json(ExchangeName::Tabdeal, Call::Markets, &fetched)?;
+    let Some(rows) = payload.as_array() else {
+        return Ok(HashMap::new());
+    };
+    let mut steps = HashMap::new();
+    for row in rows {
+        let quote = row.get("quoteAsset").and_then(Value::as_str).unwrap_or("");
+        if !quote.eq_ignore_ascii_case("USDT") && !quote.eq_ignore_ascii_case("IRT") {
+            continue;
+        }
+        let Some(symbol) = row.get("symbol").and_then(Value::as_str) else {
+            continue;
+        };
+        let lot = filter(row, "LOT_SIZE");
+        let price = filter(row, "PRICE_FILTER");
+        let notional = filter(row, "MIN_NOTIONAL");
+        let step_size = lot.and_then(|item| item.get("stepSize")).and_then(parse_decimal);
+        steps.insert(
+            symbol.to_string(),
+            Step {
+                decimals: step_size.map(decimal_places).unwrap_or(8).min(12),
+                tick: price
+                    .and_then(|item| item.get("tickSize"))
+                    .and_then(parse_decimal)
+                    .map(decimal_places),
+                quote_dp: None,
+                min_qty: lot
+                    .and_then(|item| item.get("minQty"))
+                    .and_then(parse_decimal)
+                    .unwrap_or(Decimal::ZERO),
+                min_notional: notional
+                    .and_then(|item| item.get("minNotional"))
+                    .and_then(parse_decimal)
+                    .unwrap_or(Decimal::ZERO),
+            },
+        );
+    }
+    Ok(steps)
+}
+
+fn filter<'a>(row: &'a Value, kind: &str) -> Option<&'a Value> {
+    row.get("filters")?
+        .as_array()?
+        .iter()
+        .find(|item| item.get("filterType").and_then(Value::as_str) == Some(kind))
+}
+
+fn decimal_places(value: Decimal) -> u32 {
+    value.normalize().scale()
 }

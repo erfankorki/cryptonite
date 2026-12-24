@@ -24,4 +24,6 @@ uuid = { version = "1.26.0", features = ["v4", "v7", "serde"] }
 reqwest = { version = "0.13.4", features = ["json"] }
 base64 = "0.22"
 ed25519-dalek = "2"
+hmac = "0.13"
+sha2 = "0.11"
 rust_decimal = { version = "1.43.0", features = ["serde", "db-diesel-postgres", "serde-arbitrary-precision"] }

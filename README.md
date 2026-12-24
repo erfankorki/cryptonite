@@ -2,9 +2,9 @@
 
 ## What it does
 
-Cryptonite finds spot arbitrage across exchanges. It can extend to any number of exchanges. It currently supports Nobitex, Wallex, Bitpin, and Ramzinex.
+Cryptonite finds spot arbitrage across exchanges. It can extend to any number of exchanges. It currently supports Nobitex, Wallex, Bitpin, Ramzinex, and Tabdeal.
 
-It watches the same market on those four exchanges. The window shows order books, wallet balances, arbitrage opportunities, and orders Cryptonite sent.
+It watches the same market on those five exchanges. The quote is USDT or IRT. IRT books, wallets, and orders are shown in toman. Nobitex and Ramzinex speak rial on the API; Cryptonite converts those prices and balances by ten at the adapter. The window shows order books, wallet balances, arbitrage opportunities, and orders Cryptonite sent.
 
 An arbitrage opportunity is a buy on one exchange and a sell on another, after both trade fees. If the net percent is high enough, Cryptonite can place both legs. Dry run still updates books and opportunities, and it sends no automatic orders. While Dry run is on, Manual Exec on an opportunity can still place that pair.
 
@@ -19,7 +19,7 @@ flowchart LR
   AppTsx[App.tsx TSX UI]
   FeedMod[cryptonite-tui Feed module]
   Engine[cryptonite Rust crate]
-  Venues[Nobitex Wallex Bitpin and Ramzinex APIs]
+  Venues[Nobitex Wallex Bitpin Ramzinex and Tabdeal APIs]
 
   AppTsx -->|"nsh resources and Feed calls"| FeedMod
   FeedMod -->|"nsh Signals"| AppTsx
@@ -47,9 +47,9 @@ flowchart TB
   end
 ```
 
-**Order book.** Choose an exchange and a pair. The pane lists buy prices and sell prices.
+**Order book.** Choose an exchange, a base, and a quote (USDT or IRT). The pane lists buy prices and sell prices.
 
-**Wallets.** Choose an exchange. The pane lists balances.
+**Wallets.** Choose an exchange. The pane lists balances, including USDT and IRT cash.
 
 **Executions.** Lists orders Cryptonite placed and their status. If a wallet has no coin for a pair, the app asks you to charge that wallet. The Dry run switch stops automatic orders for this session. Automatic orders also stop when `config.toml` has `dryrun = true`.
 
@@ -87,6 +87,8 @@ BITPIN_API_KEY=
 BITPIN_SECRET_KEY=
 RAMZINEX_API_KEY=
 RAMZINEX_SECRET_KEY=
+TABDEAL_API_KEY=
+TABDEAL_SECRET_KEY=
 ```
 
 Start the app from the project root.

@@ -36,7 +36,8 @@ export function OrderBook(props: { board: Accessor<OrderBooks> }) {
   const items = () => props.board().books.map((book) => ({ value: book.exchange, title: book.title }));
   const book = () => props.board().books.find((item) => item.exchange === chosen()) ?? null;
   const baseItems = () => props.board().baseCurrencies.map((symbol) => ({ value: symbol, title: symbol }));
-  const quoteItems = () => [{ value: props.board().quote, title: props.board().quote }];
+  const quoteItems = () =>
+    props.board().quoteCurrencies.map((symbol) => ({ value: symbol, title: symbol }));
 
   return (
     <View class="flex-1 gap-2">
@@ -68,7 +69,9 @@ export function OrderBook(props: { board: Accessor<OrderBooks> }) {
           <FieldSelect
             items={quoteItems()}
             value={props.board().quote}
-            onChange={() => {}}
+            onChange={async (value) => {
+              if (value) await Feed.selectQuote(value);
+            }}
             accessibilityLabel="Quote currency"
           />
         </View>

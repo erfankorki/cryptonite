@@ -6,7 +6,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use base64::engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD};
 use base64::Engine;
 use ed25519_dalek::{Signer, SigningKey};
+use hmac::{Hmac, KeyInit, Mac};
 use rust_decimal::Decimal;
+use sha2::Sha256;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -17,8 +19,8 @@ use crate::engine::domain::models::{
 
 use super::error::ExchangeError;
 use super::helper::{
-    bitpin_authenticate_path, bitpin_refresh_path, join_url, orderbook_path, ramzinex_token_path,
-    wallet_path,
+    bitpin_authenticate_path, bitpin_refresh_path, canonical_amount, canonical_coin,
+    from_wire_price, join_url, orderbook_path, ramzinex_token_path, wallet_path,
 };
 use super::ramzinex;
 use super::market_data::MarketData;
@@ -73,8 +75,8 @@ impl MarketData for ExchangeClient {
                 }
                 Ok(OrderBook {
                     market: market.clone(),
-                    bids: parse_string_levels(&body.bids)?,
-                    asks: parse_string_levels(&body.asks)?,
+                    bids: convert_levels(self.name, market, parse_string_levels(&body.bids)?),
+                    asks: convert_levels(self.name, market, parse_string_levels(&body.asks)?),
                 })
             }
             ExchangeName::Wallex => {
@@ -91,7 +93,7 @@ impl MarketData for ExchangeClient {
                     asks: parse_wallex_levels(&body.result.ask),
                 })
             }
-            ExchangeName::Bitpin => {
+            ExchangeName::Bitpin | ExchangeName::Tabdeal => {
                 let body: BitpinOrderBookResponse =
                     request_log::decode_json(self.name, Call::OrderBook, &fetched)?;
                 Ok(OrderBook {
@@ -103,6 +105,17 @@ impl MarketData for ExchangeClient {
             ExchangeName::Ramzinex => unreachable!("ramzinex books use the public catalog"),
         }
     }
+}
+
+fn convert_levels(
+    exchange: ExchangeName,
+    market: &Market,
+    mut levels: Vec<OrderBookItem>,
+) -> Vec<OrderBookItem> {
+    for level in &mut levels {
+        level.price = from_wire_price(exchange, market, level.price);
+    }
+    levels
 }
 
 fn parse_string_levels(levels: &[[String; 2]]) -> Result<Vec<OrderBookItem>, ExchangeError> {
@@ -165,6 +178,7 @@ impl WalletData for ExchangeClient {
             ExchangeName::Wallex => self.wallex_wallets(client).await,
             ExchangeName::Bitpin => self.bitpin_wallets(client).await,
             ExchangeName::Ramzinex => self.ramzinex_wallets(client).await,
+            ExchangeName::Tabdeal => self.tabdeal_wallets(client).await,
         }
     }
 }
@@ -262,6 +276,20 @@ impl ExchangeClient {
         })))
     }
 
+    async fn tabdeal_wallets(&self, client: &reqwest::Client) -> Result<Wallet, ExchangeError> {
+        let reply = self
+            .tabdeal_send(client, Call::Wallet, reqwest::Method::GET, wallet_path(ExchangeName::Tabdeal), Vec::new())
+            .await?;
+        let Some(rows) = reply.get("balances").and_then(Value::as_array) else {
+            return Ok(self.wallet(Vec::<(String, Decimal)>::new()));
+        };
+        Ok(self.wallet(rows.iter().filter_map(|row| {
+            let asset = row.get("asset").and_then(Value::as_str)?.to_string();
+            let free = row.get("free").and_then(parse_json_decimal).unwrap_or(Decimal::ZERO);
+            Some((asset, free))
+        })))
+    }
+
     async fn ramzinex_wallets(&self, client: &reqwest::Client) -> Result<Wallet, ExchangeError> {
         let token = self.ramzinex_access(client).await?;
         let fetched = ramzinex_balances(client, &self.base_url, &self.auth.ramzinex_api_key, &token, true).await?;
@@ -351,6 +379,43 @@ impl ExchangeClient {
         Ok(access)
     }
 
+    pub(super) async fn tabdeal_send(
+        &self,
+        client: &reqwest::Client,
+        call: Call,
+        method: reqwest::Method,
+        path: &str,
+        mut params: Vec<(String, String)>,
+    ) -> Result<Value, ExchangeError> {
+        if self.auth.tabdeal_api_key.is_empty() || self.auth.tabdeal_secret_key.is_empty() {
+            return Err(ExchangeError::Api(
+                "missing TABDEAL_API_KEY or TABDEAL_SECRET_KEY".into(),
+            ));
+        }
+        params.push(("timestamp".into(), unix_millis().to_string()));
+        let query = tabdeal_query(&params);
+        let signature = tabdeal_signature(&self.auth.tabdeal_secret_key, &query)?;
+        params.push(("signature".into(), signature));
+        let url = join_url(&self.base_url, path);
+        let request = if method == reqwest::Method::POST {
+            client
+                .post(url)
+                .header("X-MBX-APIKEY", &self.auth.tabdeal_api_key)
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .body(tabdeal_query(&params))
+        } else {
+            client
+                .request(method, format!("{url}?{}", tabdeal_query(&params)))
+                .header("X-MBX-APIKEY", &self.auth.tabdeal_api_key)
+        };
+        let fetched = if matches!(call, Call::Status) {
+            request_log::send_status(self.name, request).await?
+        } else {
+            request_log::send(self.name, call, request).await?
+        };
+        request_log::decode_json(self.name, call, &fetched)
+    }
+
     fn wallet(&self, rows: impl IntoIterator<Item = (String, Decimal)>) -> Wallet {
         Wallet {
             exchange: self.name,
@@ -359,9 +424,9 @@ impl ExchangeClient {
                 .filter(|(symbol, _)| !symbol.is_empty())
                 .map(|(symbol, amount)| WalletBalance {
                     coin: Coin {
-                        symbol: symbol.to_uppercase(),
+                        symbol: canonical_coin(&symbol),
                     },
-                    amount,
+                    amount: canonical_amount(&symbol, amount),
                 })
                 .collect(),
         }
@@ -409,6 +474,46 @@ pub(super) fn unix_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs())
         .unwrap_or(0)
+}
+
+pub(super) fn unix_millis() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis())
+        .unwrap_or(0)
+}
+
+pub(super) fn tabdeal_query(params: &[(String, String)]) -> String {
+    params
+        .iter()
+        .map(|(key, value)| format!("{}={}", tabdeal_pct(key), tabdeal_pct(value)))
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+fn tabdeal_pct(text: &str) -> String {
+    let mut out = String::new();
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char);
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+pub(super) fn tabdeal_signature(secret: &str, query: &str) -> Result<String, ExchangeError> {
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes())
+        .map_err(|err| ExchangeError::Api(format!("tabdeal secret: {err}")))?;
+    mac.update(query.as_bytes());
+    Ok(mac
+        .finalize()
+        .into_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
 }
 
 fn still_valid(exp: i64) -> bool {

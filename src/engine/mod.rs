@@ -25,12 +25,24 @@ pub struct Leg {
     pub gain: Decimal,
 }
 
+/// Net percent and quote gain for one buy/sell.
+///
+/// Net is `(bid - ask) / ask * 100 - fee_cost`. Gain is `ask * amount * net / 100`.
+/// A non-positive ask yields zeros.
+pub fn edge(ask: Decimal, bid: Decimal, amount: Decimal, fee_cost: Decimal) -> (Decimal, Decimal) {
+    if ask <= Decimal::ZERO {
+        return (Decimal::ZERO, Decimal::ZERO);
+    }
+    let hundred = Decimal::from(100);
+    let net = (bid - ask) / ask * hundred - fee_cost;
+    (net, ask * amount * net / hundred)
+}
+
 /// Directed pairs whose net percent clears `min_net_percent`.
 ///
 /// Each ask on the buy book is paired with each bid on the sell book. The kept
-/// leg is the pair with the greatest gain. Net is
-/// `(bid - ask) / ask * 100 - fee(buy) - fee(sell)`. Gain, in quote, is
-/// `ask * amount * net / 100`. Amount is the overlapping size of that pair.
+/// leg is the pair with the greatest gain. Amount is the overlapping size of
+/// that pair. Net and gain use [`edge`].
 pub fn opportunities<F>(
     books: &[BookSnapshot<'_>],
     fee: F,
@@ -75,17 +87,15 @@ where
     if !same_market(&buy.book, &sell.book) {
         return None;
     }
-    let hundred = Decimal::from(100);
     let cost = fee(buy.exchange) + fee(sell.exchange);
     let mut best: Option<Leg> = None;
     for ask in tradable(&buy.book.asks) {
         for bid in tradable(&sell.book.bids) {
-            let net = (bid.price - ask.price) / ask.price * hundred - cost;
+            let amount = ask.quantity.min(bid.quantity);
+            let (net, gain) = edge(ask.price, bid.price, amount, cost);
             if net < min_net_percent {
                 continue;
             }
-            let amount = ask.quantity.min(bid.quantity);
-            let gain = ask.price * amount * net / hundred;
             if best.as_ref().is_some_and(|current| current.gain >= gain) {
                 continue;
             }
@@ -120,5 +130,6 @@ fn venue_rank(name: ExchangeName) -> u8 {
         ExchangeName::Wallex => 1,
         ExchangeName::Bitpin => 2,
         ExchangeName::Ramzinex => 3,
+        ExchangeName::Tabdeal => 4,
     }
 }

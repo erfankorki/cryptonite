@@ -28,6 +28,8 @@ pub struct ExchangeAuth {
     pub bitpin_secret_key: String,
     pub ramzinex_api_key: String,
     pub ramzinex_secret_key: String,
+    pub tabdeal_api_key: String,
+    pub tabdeal_secret_key: String,
 }
 
 impl std::fmt::Debug for ExchangeAuth {
@@ -40,6 +42,8 @@ impl std::fmt::Debug for ExchangeAuth {
             .field("bitpin_secret_key", &presence(&self.bitpin_secret_key))
             .field("ramzinex_api_key", &presence(&self.ramzinex_api_key))
             .field("ramzinex_secret_key", &presence(&self.ramzinex_secret_key))
+            .field("tabdeal_api_key", &presence(&self.tabdeal_api_key))
+            .field("tabdeal_secret_key", &presence(&self.tabdeal_secret_key))
             .finish()
     }
 }
@@ -55,6 +59,7 @@ pub struct ExchangeUrls {
     pub bitpin: String,
     pub ramzinex: String,
     pub ramzinex_public: String,
+    pub tabdeal: String,
 }
 
 impl ExchangeUrls {
@@ -64,6 +69,7 @@ impl ExchangeUrls {
             ExchangeName::Wallex => &self.wallex,
             ExchangeName::Bitpin => &self.bitpin,
             ExchangeName::Ramzinex => &self.ramzinex,
+            ExchangeName::Tabdeal => &self.tabdeal,
         }
     }
 
@@ -82,6 +88,7 @@ pub struct TradeFees {
     pub wallex: Decimal,
     pub bitpin: Decimal,
     pub ramzinex: Decimal,
+    pub tabdeal: Decimal,
 }
 
 impl TradeFees {
@@ -91,6 +98,7 @@ impl TradeFees {
             ExchangeName::Wallex => self.wallex,
             ExchangeName::Bitpin => self.bitpin,
             ExchangeName::Ramzinex => self.ramzinex,
+            ExchangeName::Tabdeal => self.tabdeal,
         }
     }
 }
@@ -123,6 +131,8 @@ impl ExchangeAuth {
             bitpin_secret_key: env("BITPIN_SECRET_KEY"),
             ramzinex_api_key: env("RAMZINEX_API_KEY"),
             ramzinex_secret_key: env("RAMZINEX_SECRET_KEY"),
+            tabdeal_api_key: env("TABDEAL_API_KEY"),
+            tabdeal_secret_key: env("TABDEAL_SECRET_KEY"),
         }
     }
 }
