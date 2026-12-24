@@ -12,8 +12,8 @@ use crate::engine::execute::Step;
 
 use super::error::ExchangeError;
 use super::helper::{
-    from_wire_price, irt_usdt, join_url, ramzinex_currencies_path, ramzinex_orderbook_path,
-    ramzinex_pair_key, ramzinex_quote,
+    from_wire_price, join_url, ramzinex_currencies_path, ramzinex_orderbook_path, ramzinex_pair_key,
+    ramzinex_quote,
 };
 use super::request_log::{self, Call};
 
@@ -62,36 +62,24 @@ pub async fn steps(
         .collect())
 }
 
-pub async fn usdt_prices(
+pub async fn quote_prices(
     client: &reqwest::Client,
     public_url: &str,
-) -> Result<HashMap<String, Decimal>, ExchangeError> {
+) -> Result<(HashMap<String, Decimal>, HashMap<String, Decimal>), ExchangeError> {
     let catalog = catalog(client, public_url).await?;
-    let mut prices = HashMap::new();
-    let mut irt_toman = HashMap::new();
+    let mut usdt = HashMap::new();
+    let mut irt = HashMap::new();
     for (key, pair) in catalog.pairs {
         let Some(last) = pair.last else {
             continue;
         };
         if let Some(base) = key.strip_suffix("_USDT") {
-            prices.insert(base.to_string(), last);
+            usdt.insert(base.to_string(), last);
         } else if let Some(base) = key.strip_suffix("_IRT") {
-            irt_toman.insert(base.to_string(), last / Decimal::from(10));
+            irt.insert(base.to_string(), last / Decimal::from(10));
         }
     }
-    if let Some(&usdt_toman) = irt_toman.get("USDT") {
-        if let Some(price) = irt_usdt(usdt_toman) {
-            prices.insert("IRT".into(), price);
-        }
-        if usdt_toman > Decimal::ZERO {
-            for (base, toman) in irt_toman {
-                if base != "USDT" && !prices.contains_key(&base) {
-                    prices.insert(base, toman / usdt_toman);
-                }
-            }
-        }
-    }
-    Ok(prices)
+    Ok((usdt, irt))
 }
 
 pub async fn currency_symbol(

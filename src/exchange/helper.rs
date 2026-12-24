@@ -46,6 +46,13 @@ pub fn irt_usdt(toman_per_usdt: Decimal) -> Option<Decimal> {
     (toman_per_usdt > Decimal::ZERO).then(|| Decimal::ONE / toman_per_usdt)
 }
 
+pub fn irt_quoted(quote: &str) -> bool {
+    matches!(
+        quote.to_uppercase().as_str(),
+        "IRT" | "TMN" | "RLS" | "IRR"
+    )
+}
+
 pub fn nobitex_dst(quote: &str) -> String {
     if is_irt(quote) {
         "rls".into()

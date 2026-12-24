@@ -6,7 +6,7 @@ use cryptonite::engine::domain::models::{
 };
 use cryptonite::engine::execute::{ExecRow, Notice};
 use cryptonite::engine::Leg;
-use cryptonite::exchange::{ExchangeError, request_log};
+use cryptonite::exchange::{ExchangeError, QuotePrices, request_log};
 use nsh_core::prelude::*;
 use rust_decimal::Decimal;
 
@@ -114,12 +114,13 @@ pub struct Wallets {
 /// Last stats snapshot kept for one exchange while the totals dialog is open.
 #[derive(Clone, Debug, Default)]
 pub struct ExchangeStats {
-    pub prices: Option<HashMap<String, Decimal>>,
+    pub usdt: Option<HashMap<String, Decimal>>,
+    pub irt: Option<HashMap<String, Decimal>>,
     pub error: Option<String>,
     pub stale: bool,
 }
 
-/// One exchange's tracked holdings valued in USDT.
+/// One exchange's tracked holdings valued in the selected quote.
 #[derive(Clone, Debug, PartialEq, JsObject)]
 pub struct ExchangeTotal {
     pub exchange: String,
@@ -132,10 +133,16 @@ pub struct ExchangeTotal {
 }
 
 #[derive(Clone, Debug, PartialEq, JsObject)]
-pub struct Totals {
+pub struct QuoteTotals {
     pub exchanges: Vec<ExchangeTotal>,
     pub combined: String,
     pub incomplete: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, JsObject)]
+pub struct Totals {
+    pub usdt: QuoteTotals,
+    pub irt: QuoteTotals,
 }
 
 /// One filled or resting leg.
@@ -225,12 +232,21 @@ impl Default for Wallets {
     }
 }
 
-impl Default for Totals {
+impl Default for QuoteTotals {
     fn default() -> Self {
         Self {
             exchanges: ExchangeName::ALL.into_iter().map(pending_total).collect(),
             combined: String::new(),
             incomplete: false,
+        }
+    }
+}
+
+impl Default for Totals {
+    fn default() -> Self {
+        Self {
+            usdt: QuoteTotals::default(),
+            irt: QuoteTotals::default(),
         }
     }
 }
@@ -390,26 +406,34 @@ fn pending(name: ExchangeName) -> Book {
     }
 }
 
-pub fn apply_stats(slot: &mut ExchangeStats, result: &Result<HashMap<String, Decimal>, ExchangeError>) {
+pub fn apply_stats(slot: &mut ExchangeStats, result: &Result<QuotePrices, ExchangeError>) {
     match result {
         Ok(prices) => {
-            slot.prices = Some(prices.clone());
+            slot.usdt = Some(prices.usdt.clone());
+            slot.irt = Some(prices.irt.clone());
             slot.error = None;
             slot.stale = false;
         }
         Err(err) => {
             slot.error = Some(err.to_string());
-            slot.stale = slot.prices.is_some();
+            slot.stale = slot.usdt.is_some() || slot.irt.is_some();
         }
     }
 }
 
 pub fn project_totals(wallets: &Wallets, stats: &[ExchangeStats; 5]) -> Totals {
+    Totals {
+        usdt: project_quote(wallets, stats, QUOTE),
+        irt: project_quote(wallets, stats, "IRT"),
+    }
+}
+
+fn project_quote(wallets: &Wallets, stats: &[ExchangeStats; 5], quote: &str) -> QuoteTotals {
     let exchanges: Vec<ExchangeTotal> = wallets
         .wallets
         .iter()
         .enumerate()
-        .map(|(index, wallet)| project_total(wallet, &stats[index]))
+        .map(|(index, wallet)| project_total(wallet, &stats[index], quote))
         .collect();
     let mut combined = Decimal::ZERO;
     let mut any_ready = false;
@@ -425,7 +449,7 @@ pub fn project_totals(wallets: &Wallets, stats: &[ExchangeStats; 5]) -> Totals {
         .iter()
         .any(|row| row.status == Status::Failed || row.stale || (row.status == Status::Ready && row.incomplete))
         || (any_ready && exchanges.iter().any(|row| row.status != Status::Ready));
-    Totals {
+    QuoteTotals {
         exchanges,
         combined: if any_ready {
             text(combined)
@@ -436,7 +460,7 @@ pub fn project_totals(wallets: &Wallets, stats: &[ExchangeStats; 5]) -> Totals {
     }
 }
 
-fn project_total(wallet: &ExchangeWallet, stats: &ExchangeStats) -> ExchangeTotal {
+fn project_total(wallet: &ExchangeWallet, stats: &ExchangeStats, quote: &str) -> ExchangeTotal {
     let pending = |error: Option<String>, status: Status| ExchangeTotal {
         exchange: wallet.exchange.clone(),
         title: wallet.title.clone(),
@@ -446,14 +470,19 @@ fn project_total(wallet: &ExchangeWallet, stats: &ExchangeStats) -> ExchangeTota
         stale: false,
         incomplete: true,
     };
+    let prices = if quote.eq_ignore_ascii_case("IRT") {
+        &stats.irt
+    } else {
+        &stats.usdt
+    };
     match wallet.status {
         Status::Pending => pending(None, Status::Pending),
         Status::Failed => pending(wallet.error.clone(), Status::Failed),
-        Status::Ready => match (&stats.prices, &stats.error) {
+        Status::Ready => match (prices, &stats.error) {
             (None, None) => pending(None, Status::Pending),
             (None, Some(error)) => pending(Some(error.clone()), Status::Failed),
             (Some(prices), _) => {
-                let (total, incomplete) = value_wallet(wallet, prices);
+                let (total, incomplete) = value_wallet(wallet, prices, quote);
                 ExchangeTotal {
                     exchange: wallet.exchange.clone(),
                     title: wallet.title.clone(),
@@ -468,12 +497,16 @@ fn project_total(wallet: &ExchangeWallet, stats: &ExchangeStats) -> ExchangeTota
     }
 }
 
-fn value_wallet(wallet: &ExchangeWallet, prices: &HashMap<String, Decimal>) -> (Decimal, bool) {
+fn value_wallet(
+    wallet: &ExchangeWallet,
+    prices: &HashMap<String, Decimal>,
+    quote: &str,
+) -> (Decimal, bool) {
     let mut total = Decimal::ZERO;
     let mut incomplete = false;
     for row in &wallet.rows {
         let amount = Decimal::from_str(&row.amount).unwrap_or(Decimal::ZERO);
-        if row.currency.eq_ignore_ascii_case(QUOTE) {
+        if row.currency.eq_ignore_ascii_case(quote) {
             total += amount;
             continue;
         }

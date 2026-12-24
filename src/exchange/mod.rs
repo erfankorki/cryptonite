@@ -12,6 +12,7 @@ mod wallet_data;
 
 pub use clients::ExchangeClient;
 pub use error::ExchangeError;
+pub use stats::QuotePrices;
 pub use market_data::MarketData;
 pub use orders::{Steps, Trade, run_attempt};
 pub use request_log::{LogBoard, LogRow};

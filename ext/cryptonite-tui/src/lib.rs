@@ -12,8 +12,8 @@ use tokio::sync::watch;
 
 pub use view::{
     Book, ChargeList, ChargeNotice, ExchangeTotal, ExchangeWallet, ExecutionList, ExecutionRow,
-    Level, LogList, LogRow, ManualTicket, Opportunity, OrderBooks, Status, Totals, WalletRow,
-    Wallets,
+    Level, LogList, LogRow, ManualTicket, Opportunity, OrderBooks, QuoteTotals, Status, Totals,
+    WalletRow, Wallets,
 };
 
 const MANUAL_WAIT: Duration = Duration::from_secs(20);

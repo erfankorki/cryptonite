@@ -9,7 +9,9 @@ use cryptonite::engine::execute::{
     self, AttemptId, ExecRow, Intent, Notice, PairKey,
 };
 use cryptonite::engine::Leg;
-use cryptonite::exchange::{ExchangeClient, ExchangeError, MarketData, Steps, WalletData, run_attempt};
+use cryptonite::exchange::{
+    ExchangeClient, ExchangeError, MarketData, QuotePrices, Steps, WalletData, run_attempt,
+};
 use rust_decimal::Decimal;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
@@ -29,7 +31,7 @@ pub struct WalletUpdate {
 
 pub struct StatsUpdate {
     pub name: ExchangeName,
-    pub result: Result<HashMap<String, Decimal>, ExchangeError>,
+    pub result: Result<QuotePrices, ExchangeError>,
 }
 
 const POLL_EVERY: Duration = Duration::from_secs(2);
@@ -212,7 +214,7 @@ async fn poll_stats(
                     if !*open.borrow() {
                         break;
                     }
-                    let result = exchange.get_usdt_prices(&client).await;
+                    let result = exchange.get_quote_prices(&client).await;
                     if stats_tx.send(StatsUpdate { name, result }).await.is_err() {
                         break;
                     }

@@ -1,6 +1,6 @@
 import { Scroll, signal, Text, View, type Accessor } from "nsh";
 import { Dialog, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "nsh/base";
-import { Feed, type ExchangeTotal, type Totals, type WalletRow, type Wallets } from "cryptonite-tui";
+import { Feed, type ExchangeTotal, type QuoteTotals, type Totals, type WalletRow, type Wallets } from "cryptonite-tui";
 
 import { formatNumber } from "../util/number";
 import {
@@ -38,18 +38,18 @@ function shortError(error: string | undefined | null, fallback: string) {
   return err.length > 48 ? `${err.slice(0, 45)}…` : err;
 }
 
-function totalText(row: ExchangeTotal) {
-  if (row.status === "ready") return `${formatNumber(row.total, 2)} USDT`;
+function totalText(row: ExchangeTotal, quote: string) {
+  if (row.status === "ready") return `${formatNumber(row.total, 2)} ${quote}`;
   return shortError(row.error, "Loading…");
 }
 
-function TotalRow(props: { row: Accessor<ExchangeTotal> }) {
+function TotalRow(props: { row: Accessor<ExchangeTotal>; quote: Accessor<string> }) {
   const row = props.row;
   return (
     <View class="gap-1 rounded-md bg-navy p-2">
       <View class="flex-row gap-2">
         <Text class="flex-1 text-sm font-semibold text-foreground">{row().title}</Text>
-        <Text class="flex-1 text-right text-sm font-mono text-foreground">{totalText(row())}</Text>
+        <Text class="flex-1 text-right text-sm font-mono text-foreground">{totalText(row(), props.quote())}</Text>
       </View>
       <If when={row().stale}>
         <Text class={`${errorClass} line-clamp-1`}>{shortError(row().error, "Latest stats poll failed")}</Text>
@@ -64,9 +64,18 @@ function TotalRow(props: { row: Accessor<ExchangeTotal> }) {
 export function WalletPanel(props: { wallets: Accessor<Wallets>; totals: Accessor<Totals | undefined> }) {
   const chosen = signal<string | null>(null);
   const open = signal(false);
+  const quote = signal("USDT");
+  const quoteItems = [
+    { value: "USDT", title: "USDT" },
+    { value: "IRT", title: "IRT" },
+  ];
   const items = () => props.wallets().wallets.map((wallet) => ({ value: wallet.exchange, title: wallet.title }));
   const wallet = () => props.wallets().wallets.find((item) => item.exchange === chosen()) ?? null;
-  const snapshot = () => props.totals();
+  const snapshot = (): QuoteTotals | undefined => {
+    const board = props.totals();
+    if (!board) return undefined;
+    return quote() === "IRT" ? board.irt : board.usdt;
+  };
 
   return (
     <View class="flex-1 gap-2">
@@ -86,6 +95,7 @@ export function WalletPanel(props: { wallets: Accessor<Wallets>; totals: Accesso
           label="Total"
           accessibilityLabel="Total"
           onPress={async () => {
+            quote.set("USDT");
             await Feed.setTotalsOpen(true);
             open.set(true);
           }}
@@ -150,17 +160,28 @@ export function WalletPanel(props: { wallets: Accessor<Wallets>; totals: Accesso
               }}
             />
           </View>
+          <View class="gap-1">
+            <Text class={mutedClass}>Quote</Text>
+            <FieldSelect
+              items={quoteItems}
+              value={quote()}
+              onChange={(value) => {
+                if (value) quote.set(value);
+              }}
+              accessibilityLabel="Total quote currency"
+            />
+          </View>
           <If when={snapshot()} else={<Text class={mutedClass}>Loading…</Text>}>
             {(board) => (
               <Scroll class="max-h-80">
                 <View class="gap-2">
                   <Each of={board().exchanges} key="exchange">
-                    {(row) => <TotalRow row={row} />}
+                    {(row) => <TotalRow row={row} quote={quote} />}
                   </Each>
                   <View class="flex-row gap-2 rounded-md border border-primary bg-navy p-2">
                     <Text class="flex-1 text-sm font-semibold text-foreground">Combined</Text>
                     <Text class="flex-1 text-right text-sm font-mono text-foreground">
-                      {board().combined ? `${formatNumber(board().combined, 2)} USDT` : "Loading…"}
+                      {board().combined ? `${formatNumber(board().combined, 2)} ${quote()}` : "Loading…"}
                     </Text>
                   </View>
                   <If when={board().incomplete}>
