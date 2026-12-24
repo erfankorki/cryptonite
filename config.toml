@@ -5,12 +5,15 @@ dryrun = false
 nobitex = "https://apiv2.nobitex.ir/"
 wallex = "https://api.wallex.ir/"
 bitpin = "https://api.bitpin.ir/"
+ramzinex = "https://api.ramzinex.ir/exchange/api/v1.0/exchange/"
+ramzinex_public = "https://publicapi.ramzinex.ir/exchange/api/v1.0/exchange/"
 
 # Percent. Ceiling used when judging whether an arbitrage leg clears fees.
 [trade_fees]
 nobitex = 0.1
 wallex = 0.3
 bitpin = 0.35
+ramzinex = 0.10
 
 # Percent points, same units as trade_fees. A leg is shown when net >= this.
 [arbitrage]

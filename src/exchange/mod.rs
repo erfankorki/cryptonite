@@ -5,6 +5,7 @@ mod error;
 mod helper;
 mod market_data;
 mod orders;
+mod ramzinex;
 pub mod request_log;
 mod stats;
 mod wallet_data;

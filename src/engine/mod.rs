@@ -119,5 +119,6 @@ fn venue_rank(name: ExchangeName) -> u8 {
         ExchangeName::Nobitex => 0,
         ExchangeName::Wallex => 1,
         ExchangeName::Bitpin => 2,
+        ExchangeName::Ramzinex => 3,
     }
 }

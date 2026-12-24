@@ -2,9 +2,9 @@
 
 ## What it does
 
-Cryptonite finds spot arbitrage across exchanges. It can extend to any number of exchanges. It currently supports Nobitex, Wallex, and Bitpin.
+Cryptonite finds spot arbitrage across exchanges. It can extend to any number of exchanges. It currently supports Nobitex, Wallex, Bitpin, and Ramzinex.
 
-It watches the same market on those three exchanges. The window shows order books, wallet balances, arbitrage opportunities, and orders Cryptonite sent.
+It watches the same market on those four exchanges. The window shows order books, wallet balances, arbitrage opportunities, and orders Cryptonite sent.
 
 An arbitrage opportunity is a buy on one exchange and a sell on another, after both trade fees. If the net percent is high enough, Cryptonite can place both legs. Dry run still updates books and opportunities, and it sends no automatic orders. While Dry run is on, Manual Exec on an opportunity can still place that pair.
 
@@ -19,7 +19,7 @@ flowchart LR
   AppTsx[App.tsx TSX UI]
   FeedMod[cryptonite-tui Feed module]
   Engine[cryptonite Rust crate]
-  Venues[Nobitex Wallex and Bitpin APIs]
+  Venues[Nobitex Wallex Bitpin and Ramzinex APIs]
 
   AppTsx -->|"nsh resources and Feed calls"| FeedMod
   FeedMod -->|"nsh Signals"| AppTsx
@@ -85,6 +85,8 @@ NOBITEX_PRIVATE_KEY=
 WALLEX_API_KEY=
 BITPIN_API_KEY=
 BITPIN_SECRET_KEY=
+RAMZINEX_API_KEY=
+RAMZINEX_SECRET_KEY=
 ```
 
 Start the app from the project root.

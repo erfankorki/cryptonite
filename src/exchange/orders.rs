@@ -19,6 +19,7 @@ use crate::engine::Leg;
 use super::clients::{nobitex_signature, unix_secs, ExchangeClient};
 use super::error::ExchangeError;
 use super::helper::{join_url, market_param};
+use super::ramzinex;
 use super::request_log::{self, Call};
 
 const FILL_WINDOW: Duration = Duration::from_secs(20);
@@ -52,6 +53,7 @@ pub trait Trade {
 pub struct Steps {
     wallex: HashMap<String, Step>,
     bitpin: HashMap<String, Step>,
+    ramzinex: HashMap<String, Step>,
 }
 
 impl Steps {
@@ -59,13 +61,19 @@ impl Steps {
         Self {
             wallex: HashMap::new(),
             bitpin: HashMap::new(),
+            ramzinex: HashMap::new(),
         }
     }
 
-    pub async fn load(client: &reqwest::Client, wallex: &str, bitpin: &str) -> Self {
+    pub async fn load(client: &reqwest::Client, wallex: &str, bitpin: &str, ramzinex: &str) -> Self {
         let wallex = wallex_steps(client, wallex).await.unwrap_or_default();
         let bitpin = bitpin_steps(client, bitpin).await.unwrap_or_default();
-        Self { wallex, bitpin }
+        let ramzinex = ramzinex::steps(client, ramzinex).await.unwrap_or_default();
+        Self {
+            wallex,
+            bitpin,
+            ramzinex,
+        }
     }
 
     pub fn get(&self, name: ExchangeName, market: &Market) -> Option<Step> {
@@ -74,6 +82,7 @@ impl Steps {
             ExchangeName::Nobitex => None,
             ExchangeName::Wallex => self.wallex.get(&symbol).copied(),
             ExchangeName::Bitpin => self.bitpin.get(&symbol).copied(),
+            ExchangeName::Ramzinex => self.ramzinex.get(&symbol).copied(),
         }
     }
 }
@@ -346,6 +355,33 @@ impl Trade for ExchangeClient {
                 apply_fill(&mut order, &payload, "dealed_base_amount", bitpin_closed(&payload));
                 order.exchange_order_id = text_field(&payload, "id");
             }
+            ExchangeName::Ramzinex => {
+                let pair_id = ramzinex::pair_id(client, &self.public_url, market).await?;
+                let body = json!({
+                    "pair_id": pair_id,
+                    "amount": json_number(quantity)?,
+                    "price": json_number(price)?,
+                    "type": side_word(side),
+                });
+                let token = self.ramzinex_access(client).await?;
+                let payload = ramzinex_send(
+                    client,
+                    Call::Order,
+                    &self.base_url,
+                    &self.auth.ramzinex_api_key,
+                    &token,
+                    reqwest::Method::POST,
+                    "users/me/orders/limit",
+                    Some(body),
+                )
+                .await?
+                .payload;
+                ramzinex_ok(self.name, Call::Order, &payload)?;
+                order.exchange_order_id = payload
+                    .pointer("/data/order_id")
+                    .map(text_value)
+                    .unwrap_or_default();
+            }
         }
         if order.exchange_order_id.is_empty() {
             order.exchange_order_id = order.client_id.clone();
@@ -383,6 +419,24 @@ impl Trade for ExchangeClient {
                 let reply = bitpin_send(client, Call::Status, &self.base_url, &access, reqwest::Method::GET, &path, None).await?;
                 apply_fill(&mut order, &reply.payload, "dealed_base_amount", bitpin_closed(&reply.payload));
             }
+            ExchangeName::Ramzinex => {
+                let token = self.ramzinex_access(client).await?;
+                let path = format!("users/me/orders2/{}", order.exchange_order_id);
+                let reply = ramzinex_send(
+                    client,
+                    Call::Status,
+                    &self.base_url,
+                    &self.auth.ramzinex_api_key,
+                    &token,
+                    reqwest::Method::GET,
+                    &path,
+                    None,
+                )
+                .await?;
+                ramzinex_ok(self.name, Call::Status, &reply.payload)?;
+                let row = reply.payload.get("data").cloned().unwrap_or(reply.payload);
+                apply_fill(&mut order, &row, "filled_nr", ramzinex_closed(&row));
+            }
         }
         Ok(order)
     }
@@ -417,6 +471,25 @@ impl Trade for ExchangeClient {
                 let access = self.bitpin_access(client).await?;
                 let path = format!("api/v1/odr/orders/{}/", order.exchange_order_id);
                 let sent = bitpin_send(client, Call::Cancel, &self.base_url, &access, reqwest::Method::DELETE, &path, None).await;
+                if sent.is_err() {
+                    return self.order_status(client, &order).await;
+                }
+                return self.order_status(client, &order).await;
+            }
+            ExchangeName::Ramzinex => {
+                let token = self.ramzinex_access(client).await?;
+                let path = format!("users/me/orders/{}/cancel", order.exchange_order_id);
+                let sent = ramzinex_send(
+                    client,
+                    Call::Cancel,
+                    &self.base_url,
+                    &self.auth.ramzinex_api_key,
+                    &token,
+                    reqwest::Method::POST,
+                    &path,
+                    None,
+                )
+                .await;
                 if sent.is_err() {
                     return self.order_status(client, &order).await;
                 }
@@ -491,6 +564,50 @@ impl ExchangeClient {
             return Err(ExchangeError::Api(detail));
         }
         Ok(reply)
+    }
+}
+
+async fn ramzinex_send(
+    client: &reqwest::Client,
+    call: Call,
+    base: &str,
+    api_key: &str,
+    token: &str,
+    method: reqwest::Method,
+    path: &str,
+    body: Option<Value>,
+) -> Result<Reply, ExchangeError> {
+    let mut request = client
+        .request(method, join_url(base, path))
+        .header("Authorization2", format!("Bearer {token}"))
+        .header("x-api-key", api_key);
+    if let Some(body) = body {
+        request = request.json(&body);
+    }
+    read_reply(ExchangeName::Ramzinex, call, request).await
+}
+
+fn ramzinex_ok(venue: ExchangeName, call: Call, payload: &Value) -> Result<(), ExchangeError> {
+    if payload.get("status").and_then(Value::as_i64) == Some(0) {
+        return Ok(());
+    }
+    let detail = api_message(payload);
+    request_log::http_error(venue, call, 200, &detail);
+    Err(ExchangeError::Api(detail))
+}
+
+fn json_number(value: Decimal) -> Result<Value, ExchangeError> {
+    let text = value.normalize().to_string();
+    let number = serde_json::Number::from_str(&text)
+        .map_err(|err| ExchangeError::Api(format!("ramzinex number: {err}")))?;
+    Ok(Value::Number(number))
+}
+
+fn text_value(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Number(number) => number.to_string(),
+        _ => String::new(),
     }
 }
 
@@ -596,6 +713,13 @@ fn bitpin_closed(row: &Value) -> bool {
     matches!(
         row.get("state").and_then(Value::as_str).map(str::to_ascii_lowercase).as_deref(),
         Some("closed" | "canceled" | "cancelled" | "done")
+    )
+}
+
+fn ramzinex_closed(row: &Value) -> bool {
+    matches!(
+        row.get("status_id").and_then(Value::as_i64),
+        Some(2 | 3 | 4)
     )
 }
 

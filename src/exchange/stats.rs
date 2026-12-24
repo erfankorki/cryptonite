@@ -16,6 +16,9 @@ impl ExchangeClient {
         &self,
         client: &reqwest::Client,
     ) -> Result<HashMap<String, Decimal>, ExchangeError> {
+        if self.name == ExchangeName::Ramzinex {
+            return super::ramzinex::usdt_prices(client, &self.public_url).await;
+        }
         let fetched = request_log::send(
             self.name,
             Call::Stats,
@@ -27,6 +30,7 @@ impl ExchangeClient {
             ExchangeName::Nobitex => nobitex_prices(&payload, self.name, fetched.status),
             ExchangeName::Wallex => wallex_prices(&payload, self.name, fetched.status),
             ExchangeName::Bitpin => Ok(bitpin_prices(&payload)),
+            ExchangeName::Ramzinex => unreachable!("ramzinex stats use the public catalog"),
         }
     }
 }

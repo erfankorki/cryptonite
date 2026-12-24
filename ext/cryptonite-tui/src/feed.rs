@@ -103,7 +103,7 @@ pub fn start(
                     .expect("cryptonite http client");
                 let trade_settings = settings.clone();
                 let trade_client = client.clone();
-                let (wallet_watch, wallet_rx_exec) = watch::channel([None, None, None]);
+                let (wallet_watch, wallet_rx_exec) = watch::channel([None, None, None, None]);
                 tokio::spawn(supervise(
                     trade_settings,
                     trade_client,
@@ -249,6 +249,7 @@ struct Venues {
     nobitex: Arc<ExchangeClient>,
     wallex: Arc<ExchangeClient>,
     bitpin: Arc<ExchangeClient>,
+    ramzinex: Arc<ExchangeClient>,
 }
 
 impl Venues {
@@ -257,6 +258,7 @@ impl Venues {
             nobitex: Arc::new(ExchangeClient::from_settings(ExchangeName::Nobitex, settings)),
             wallex: Arc::new(ExchangeClient::from_settings(ExchangeName::Wallex, settings)),
             bitpin: Arc::new(ExchangeClient::from_settings(ExchangeName::Bitpin, settings)),
+            ramzinex: Arc::new(ExchangeClient::from_settings(ExchangeName::Ramzinex, settings)),
         }
     }
 
@@ -265,6 +267,7 @@ impl Venues {
             ExchangeName::Nobitex => Arc::clone(&self.nobitex),
             ExchangeName::Wallex => Arc::clone(&self.wallex),
             ExchangeName::Bitpin => Arc::clone(&self.bitpin),
+            ExchangeName::Ramzinex => Arc::clone(&self.ramzinex),
         }
     }
 }
@@ -287,7 +290,7 @@ async fn supervise(
     mut manuals: mpsc::Receiver<Manual>,
     board: watch::Sender<Board>,
     mut halt: watch::Receiver<bool>,
-    wallet_watch: watch::Receiver<[Option<Wallet>; 3]>,
+    wallet_watch: watch::Receiver<[Option<Wallet>; 4]>,
 ) {
     let config_dryrun = settings.dryrun;
     let venues = Venues::new(&settings);
@@ -433,6 +436,7 @@ async fn load_steps(
         http,
         settings.exchanges.url(ExchangeName::Wallex),
         settings.exchanges.url(ExchangeName::Bitpin),
+        settings.exchanges.public_url(ExchangeName::Ramzinex),
     )
     .await;
     *loaded = true;
@@ -443,7 +447,7 @@ async fn consider(
     venues: &Venues,
     http: &reqwest::Client,
     steps: &Steps,
-    wallets: &[Option<Wallet>; 3],
+    wallets: &[Option<Wallet>; 4],
     in_flight: &mut HashMap<PairKey, AttemptId>,
     notices: &mut Vec<Notice>,
     muted: &[Mute],
@@ -540,7 +544,7 @@ fn preview_manual(
     buy: &str,
     sell: &str,
     steps: &Steps,
-    wallets: &[Option<Wallet>; 3],
+    wallets: &[Option<Wallet>; 4],
     notices: &mut Vec<Notice>,
     muted: &[Mute],
 ) -> Result<ManualTicket, String> {
@@ -684,6 +688,7 @@ fn slot(name: ExchangeName) -> usize {
         ExchangeName::Nobitex => 0,
         ExchangeName::Wallex => 1,
         ExchangeName::Bitpin => 2,
+        ExchangeName::Ramzinex => 3,
     }
 }
 

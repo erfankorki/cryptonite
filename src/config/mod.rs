@@ -26,6 +26,8 @@ pub struct ExchangeAuth {
     pub wallex_api_key: String,
     pub bitpin_api_key: String,
     pub bitpin_secret_key: String,
+    pub ramzinex_api_key: String,
+    pub ramzinex_secret_key: String,
 }
 
 impl std::fmt::Debug for ExchangeAuth {
@@ -36,6 +38,8 @@ impl std::fmt::Debug for ExchangeAuth {
             .field("wallex_api_key", &presence(&self.wallex_api_key))
             .field("bitpin_api_key", &presence(&self.bitpin_api_key))
             .field("bitpin_secret_key", &presence(&self.bitpin_secret_key))
+            .field("ramzinex_api_key", &presence(&self.ramzinex_api_key))
+            .field("ramzinex_secret_key", &presence(&self.ramzinex_secret_key))
             .finish()
     }
 }
@@ -49,6 +53,8 @@ pub struct ExchangeUrls {
     pub nobitex: String,
     pub wallex: String,
     pub bitpin: String,
+    pub ramzinex: String,
+    pub ramzinex_public: String,
 }
 
 impl ExchangeUrls {
@@ -57,6 +63,14 @@ impl ExchangeUrls {
             ExchangeName::Nobitex => &self.nobitex,
             ExchangeName::Wallex => &self.wallex,
             ExchangeName::Bitpin => &self.bitpin,
+            ExchangeName::Ramzinex => &self.ramzinex,
+        }
+    }
+
+    pub fn public_url(&self, name: ExchangeName) -> &str {
+        match name {
+            ExchangeName::Ramzinex => &self.ramzinex_public,
+            other => self.url(other),
         }
     }
 }
@@ -67,6 +81,7 @@ pub struct TradeFees {
     pub nobitex: Decimal,
     pub wallex: Decimal,
     pub bitpin: Decimal,
+    pub ramzinex: Decimal,
 }
 
 impl TradeFees {
@@ -75,6 +90,7 @@ impl TradeFees {
             ExchangeName::Nobitex => self.nobitex,
             ExchangeName::Wallex => self.wallex,
             ExchangeName::Bitpin => self.bitpin,
+            ExchangeName::Ramzinex => self.ramzinex,
         }
     }
 }
@@ -105,6 +121,8 @@ impl ExchangeAuth {
             wallex_api_key: env("WALLEX_API_KEY"),
             bitpin_api_key: env("BITPIN_API_KEY"),
             bitpin_secret_key: env("BITPIN_SECRET_KEY"),
+            ramzinex_api_key: env("RAMZINEX_API_KEY"),
+            ramzinex_secret_key: env("RAMZINEX_SECRET_KEY"),
         }
     }
 }

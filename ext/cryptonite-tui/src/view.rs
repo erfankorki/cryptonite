@@ -399,7 +399,7 @@ pub fn apply_stats(slot: &mut ExchangeStats, result: &Result<HashMap<String, Dec
     }
 }
 
-pub fn project_totals(wallets: &Wallets, stats: &[ExchangeStats; 3]) -> Totals {
+pub fn project_totals(wallets: &Wallets, stats: &[ExchangeStats; 4]) -> Totals {
     let exchanges: Vec<ExchangeTotal> = wallets
         .wallets
         .iter()

@@ -8,6 +8,7 @@ use base64::Engine;
 use ed25519_dalek::{Signer, SigningKey};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::config::{ExchangeAuth, Settings};
 use crate::engine::domain::models::{
@@ -16,8 +17,10 @@ use crate::engine::domain::models::{
 
 use super::error::ExchangeError;
 use super::helper::{
-    bitpin_authenticate_path, bitpin_refresh_path, join_url, orderbook_path, wallet_path,
+    bitpin_authenticate_path, bitpin_refresh_path, join_url, orderbook_path, ramzinex_token_path,
+    wallet_path,
 };
+use super::ramzinex;
 use super::market_data::MarketData;
 use super::request_log::{self, Call};
 use super::wallet_data::WalletData;
@@ -28,8 +31,10 @@ const TOKEN_SKEW_SECS: i64 = 30;
 pub struct ExchangeClient {
     pub(super) name: ExchangeName,
     pub(super) base_url: String,
+    pub(super) public_url: String,
     pub(super) auth: ExchangeAuth,
     bitpin: Mutex<Option<BitpinTokens>>,
+    ramzinex: Mutex<Option<RamzinexToken>>,
 }
 
 impl ExchangeClient {
@@ -37,8 +42,10 @@ impl ExchangeClient {
         Self {
             name,
             base_url: settings.exchanges.url(name).to_string(),
+            public_url: settings.exchanges.public_url(name).to_string(),
             auth: settings.auth.clone(),
             bitpin: Mutex::new(None),
+            ramzinex: Mutex::new(None),
         }
     }
 }
@@ -49,6 +56,9 @@ impl MarketData for ExchangeClient {
         client: &reqwest::Client,
         market: &Market,
     ) -> Result<OrderBook, ExchangeError> {
+        if self.name == ExchangeName::Ramzinex {
+            return ramzinex::order_book(client, &self.public_url, market).await;
+        }
         let url = join_url(&self.base_url, &orderbook_path(self.name, market));
         let fetched = request_log::send(self.name, Call::OrderBook, client.get(url)).await?;
 
@@ -90,6 +100,7 @@ impl MarketData for ExchangeClient {
                     asks: parse_string_levels(&body.asks)?,
                 })
             }
+            ExchangeName::Ramzinex => unreachable!("ramzinex books use the public catalog"),
         }
     }
 }
@@ -153,6 +164,7 @@ impl WalletData for ExchangeClient {
             ExchangeName::Nobitex => self.nobitex_wallets(client).await,
             ExchangeName::Wallex => self.wallex_wallets(client).await,
             ExchangeName::Bitpin => self.bitpin_wallets(client).await,
+            ExchangeName::Ramzinex => self.ramzinex_wallets(client).await,
         }
     }
 }
@@ -250,6 +262,66 @@ impl ExchangeClient {
         })))
     }
 
+    async fn ramzinex_wallets(&self, client: &reqwest::Client) -> Result<Wallet, ExchangeError> {
+        let token = self.ramzinex_access(client).await?;
+        let fetched = ramzinex_balances(client, &self.base_url, &self.auth.ramzinex_api_key, &token, true).await?;
+        if fetched.status != 401 {
+            return self.ramzinex_wallet(client, &fetched).await;
+        }
+        self.ramzinex.lock().expect("ramzinex token lock").take();
+        let token = self.ramzinex_access(client).await?;
+        let fetched = ramzinex_balances(client, &self.base_url, &self.auth.ramzinex_api_key, &token, false).await?;
+        self.ramzinex_wallet(client, &fetched).await
+    }
+
+    async fn ramzinex_wallet(
+        &self,
+        client: &reqwest::Client,
+        fetched: &request_log::Fetched,
+    ) -> Result<Wallet, ExchangeError> {
+        let payload: Value = request_log::decode_json(self.name, Call::Wallet, fetched)?;
+        if payload.get("status").and_then(Value::as_i64) != Some(0) {
+            let detail = request_log::detail_from_value(&payload)
+                .unwrap_or_else(|| request_log::detail_from_body(fetched.status, &fetched.body));
+            request_log::http_error(self.name, Call::Wallet, fetched.status, &detail);
+            return Err(ExchangeError::Api(detail));
+        }
+        let Some(rows) = payload.get("data").and_then(Value::as_array) else {
+            return Ok(self.wallet(Vec::<(String, Decimal)>::new()));
+        };
+        let mut balances = Vec::new();
+        for row in rows {
+            let Some(currency_id) = row.get("currency_id").and_then(Value::as_u64) else {
+                continue;
+            };
+            let Some(symbol) = ramzinex::currency_symbol(client, &self.public_url, currency_id).await? else {
+                continue;
+            };
+            let total = row.get("total_nr").and_then(parse_json_decimal).unwrap_or(Decimal::ZERO);
+            let locked = row.get("in_order_nr").and_then(parse_json_decimal).unwrap_or(Decimal::ZERO);
+            balances.push((symbol, (total - locked).max(Decimal::ZERO)));
+        }
+        Ok(self.wallet(balances))
+    }
+
+    pub(super) async fn ramzinex_access(&self, client: &reqwest::Client) -> Result<String, ExchangeError> {
+        if self.auth.ramzinex_api_key.is_empty() || self.auth.ramzinex_secret_key.is_empty() {
+            return Err(ExchangeError::Api(
+                "missing RAMZINEX_API_KEY or RAMZINEX_SECRET_KEY".into(),
+            ));
+        }
+        let cached = self.ramzinex.lock().expect("ramzinex token lock").clone();
+        if let Some(token) = cached
+            && still_valid(token.exp)
+        {
+            return Ok(token.value);
+        }
+        let token = login_ramzinex(client, &self.base_url, &self.auth).await?;
+        let value = token.value.clone();
+        *self.ramzinex.lock().expect("ramzinex token lock") = Some(token);
+        Ok(value)
+    }
+
     pub(super) async fn bitpin_access(&self, client: &reqwest::Client) -> Result<String, ExchangeError> {
         if self.auth.bitpin_api_key.is_empty() || self.auth.bitpin_secret_key.is_empty() {
             return Err(ExchangeError::Api(
@@ -302,6 +374,12 @@ struct BitpinTokens {
     refresh: String,
     access_exp: i64,
     refresh_exp: i64,
+}
+
+#[derive(Clone)]
+struct RamzinexToken {
+    value: String,
+    exp: i64,
 }
 
 pub(super) fn nobitex_signature(
@@ -405,6 +483,66 @@ async fn refresh_bitpin(
     Ok(body.access)
 }
 
+async fn login_ramzinex(
+    client: &reqwest::Client,
+    base: &str,
+    auth: &ExchangeAuth,
+) -> Result<RamzinexToken, ExchangeError> {
+    let fetched = request_log::send(
+        ExchangeName::Ramzinex,
+        Call::Auth,
+        client
+            .post(join_url(base, ramzinex_token_path()))
+            .json(&RamzinexLogin {
+                api_key: &auth.ramzinex_api_key,
+                secret: &auth.ramzinex_secret_key,
+            }),
+    )
+    .await?;
+    let payload: Value = request_log::decode_json(ExchangeName::Ramzinex, Call::Auth, &fetched)?;
+    if payload.get("status").and_then(Value::as_i64) != Some(0) {
+        let detail = request_log::detail_from_value(&payload)
+            .unwrap_or_else(|| request_log::detail_from_body(fetched.status, &fetched.body));
+        request_log::http_error(ExchangeName::Ramzinex, Call::Auth, fetched.status, &detail);
+        return Err(ExchangeError::Api(detail));
+    }
+    let value = payload
+        .pointer("/data/token")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ExchangeError::Api("ramzinex token missing".into()))?
+        .to_string();
+    let exp = jwt_exp(&value).unwrap_or_else(|_| unix_secs() as i64 + 3000);
+    Ok(RamzinexToken { value, exp })
+}
+
+async fn ramzinex_balances(
+    client: &reqwest::Client,
+    base: &str,
+    api_key: &str,
+    token: &str,
+    retry_unauthorized: bool,
+) -> Result<request_log::Fetched, ExchangeError> {
+    let request = client
+        .get(join_url(base, wallet_path(ExchangeName::Ramzinex)))
+        .header("Authorization2", format!("Bearer {token}"))
+        .header("x-api-key", api_key);
+    if retry_unauthorized {
+        request_log::send_keep_unauthorized(ExchangeName::Ramzinex, Call::Wallet, request).await
+    } else {
+        request_log::send(ExchangeName::Ramzinex, Call::Wallet, request).await
+    }
+}
+
+fn parse_json_decimal(value: &Value) -> Option<Decimal> {
+    match value {
+        Value::String(text) => Decimal::from_str(text).ok(),
+        Value::Number(number) => Decimal::from_str(&number.to_string())
+            .ok()
+            .or_else(|| number.as_f64().and_then(Decimal::from_f64_retain)),
+        _ => None,
+    }
+}
+
 async fn bitpin_balances(
     client: &reqwest::Client,
     base: &str,
@@ -419,6 +557,12 @@ async fn bitpin_balances(
     } else {
         request_log::send(ExchangeName::Bitpin, Call::Wallet, request).await
     }
+}
+
+#[derive(Serialize)]
+struct RamzinexLogin<'a> {
+    api_key: &'a str,
+    secret: &'a str,
 }
 
 #[derive(Serialize)]

@@ -199,7 +199,7 @@ fn ensure_feed() -> Result<Live, String> {
     let current = selection.clone();
     let board = global::<OrderBooks>();
     spawn(async move {
-        let mut prints: [Option<CachedBook>; 3] = [None, None, None];
+        let mut prints: [Option<CachedBook>; 4] = [None, None, None, None];
         while let Some(feed::Update {
             market,
             name,
@@ -248,7 +248,7 @@ fn ensure_feed() -> Result<Live, String> {
     let wallets = global::<Wallets>();
     let totals = global::<Totals>();
     spawn(async move {
-        let mut stats: [view::ExchangeStats; 3] = Default::default();
+        let mut stats: [view::ExchangeStats; 4] = Default::default();
         let mut totals_watch = totals_open.subscribe();
         loop {
             tokio::select! {
@@ -315,7 +315,7 @@ struct CachedBook {
 }
 
 fn snapshots<'a>(
-    prints: &'a [Option<CachedBook>; 3],
+    prints: &'a [Option<CachedBook>; 4],
     market: &Arc<Market>,
 ) -> Vec<BookSnapshot<'a>> {
     prints
