@@ -73,7 +73,7 @@ function OpportunityRow(props: {
       </TableCell>
       <TableCell class={`w-0 flex-1 p-2 ${props.dryRun ? "border-r border-border" : ""}`}>
         <Text class={`flex-1 text-right text-sm font-mono ${edgeClass(row().gain)}`}>
-          {formatNumber(row().gain)}
+          {formatNumber(row().gain, 2)}
         </Text>
       </TableCell>
       <If when={props.dryRun}>
@@ -315,7 +315,7 @@ export function Opportunities(props: { board: Accessor<OrderBooks>; dryRun: Acce
             </Text>
             <Text class="text-xs text-muted-foreground">{`Gain (${quote()})`}</Text>
             <Text class={`text-sm font-mono ${edgeClass(edge().gain)}`}>
-              {formatNumber(edge().gain)}
+              {formatNumber(edge().gain, 2)}
             </Text>
           </View>
           <If when={Boolean(error())}>
