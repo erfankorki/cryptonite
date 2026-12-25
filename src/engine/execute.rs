@@ -57,8 +57,10 @@ pub struct ExecRow {
     pub attempt_id: Uuid,
     pub time: String,
     pub exchange: ExchangeName,
+    pub market: Market,
     pub side: OrderSide,
     pub amount: Decimal,
+    pub filled: Decimal,
     pub price: Decimal,
     pub status: OrderStatus,
 }
@@ -189,8 +191,10 @@ pub fn exec_row(order: &Order, time: &str) -> ExecRow {
         attempt_id: order.attempt_id,
         time: time.to_string(),
         exchange: order.exchange,
+        market: order.market.clone(),
         side: order.side,
         amount: order.quantity,
+        filled: order.filled,
         price: order.price,
         status: order.status,
     }

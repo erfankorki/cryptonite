@@ -198,6 +198,52 @@ pub async fn run_attempt(
     }
 }
 
+/// Place one limit at the same price, then cancel whatever is still open
+/// twenty seconds after accept. `updates` receives the leg whenever it changes.
+pub async fn run_leg(
+    http: &reqwest::Client,
+    venue: &ExchangeClient,
+    market: &Market,
+    side: OrderSide,
+    amount: Decimal,
+    price: Decimal,
+    attempt_id: Uuid,
+    updates: &mpsc::Sender<Order>,
+) {
+    let mut order = open_order(attempt_id, venue.name, market, side, amount, price);
+    let _ = updates.send(order.clone()).await;
+    match venue
+        .create_spot_order(http, attempt_id, market, side, amount, price)
+        .await
+    {
+        Ok(placed) => {
+            order = placed;
+            let _ = updates.send(order.clone()).await;
+            let deadline = Instant::now() + FILL_WINDOW;
+            while !done(order.status) && Instant::now() < deadline {
+                if let Ok(next) = venue.order_status(http, &order).await {
+                    order = next;
+                    let _ = updates.send(order.clone()).await;
+                }
+                if done(order.status) {
+                    break;
+                }
+                tokio::time::sleep(POLL_EVERY).await;
+            }
+            if !done(order.status) {
+                request_log::reason(venue.name, "fill window expired");
+                order = until_closed(http, venue, order).await;
+                let _ = updates.send(order).await;
+            }
+        }
+        Err(err) => {
+            request_log::reason(venue.name, format!("venue reject: {err}"));
+            order.status = OrderStatus::Cancelled;
+            let _ = updates.send(order).await;
+        }
+    }
+}
+
 async fn close_now(
     http: &reqwest::Client,
     venue: &ExchangeClient,

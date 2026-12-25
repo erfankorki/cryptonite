@@ -4,13 +4,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cryptonite::config::{Settings, TradeFees};
-use cryptonite::engine::domain::models::{ExchangeName, Market, Order, OrderBook, Wallet};
+use cryptonite::engine::domain::models::{
+    ExchangeName, Market, Order, OrderBook, OrderSide, OrderStatus, Wallet,
+};
 use cryptonite::engine::execute::{
     self, AttemptId, ExecRow, Intent, Notice, PairKey,
 };
 use cryptonite::engine::Leg;
 use cryptonite::exchange::{
-    ExchangeClient, ExchangeError, MarketData, QuotePrices, Steps, WalletData, run_attempt,
+    ExchangeClient, ExchangeError, MarketData, QuotePrices, Steps, WalletData, run_attempt, run_leg,
 };
 use rust_decimal::Decimal;
 use tokio::sync::{mpsc, watch};
@@ -73,6 +75,11 @@ pub enum Manual {
         amount: String,
         buy_price: String,
         sell_price: String,
+        reply: std::sync::mpsc::Sender<Result<(), String>>,
+    },
+    Retry {
+        attempt_id: String,
+        exchange: String,
         reply: std::sync::mpsc::Sender<Result<(), String>>,
     },
 }
@@ -243,7 +250,7 @@ async fn poll_stats(
 }
 
 enum Note {
-    Orders([Order; 2]),
+    Orders(Vec<Order>),
     Finished { key: PairKey, attempt: AttemptId },
 }
 
@@ -409,6 +416,22 @@ async fn supervise(
                             &notes_tx,
                             config_dryrun,
                             &halt,
+                        );
+                        let _ = reply.send(result);
+                    }
+                    Manual::Retry {
+                        attempt_id,
+                        exchange,
+                        reply,
+                    } => {
+                        let result = retry_leg(
+                            &rows,
+                            &attempt_id,
+                            &exchange,
+                            &venues,
+                            &http,
+                            &mut in_flight,
+                            &notes_tx,
                         );
                         let _ = reply.send(result);
                     }
@@ -672,11 +695,11 @@ fn launch_attempt(
     let market = market.clone();
     let notes = notes.clone();
     tokio::spawn(async move {
-        let (tx, mut rx) = mpsc::channel(8);
+        let (tx, mut rx) = mpsc::channel::<[Order; 2]>(8);
         let notes_forward = notes.clone();
         let forward = tokio::spawn(async move {
             while let Some(orders) = rx.recv().await {
-                if notes_forward.send(Note::Orders(orders)).await.is_err() {
+                if notes_forward.send(Note::Orders(orders.to_vec())).await.is_err() {
                     break;
                 }
             }
@@ -733,10 +756,103 @@ fn dismiss_notice(dismiss: &Dismiss, notices: &mut Vec<Notice>, muted: &mut Vec<
     });
 }
 
-fn upsert(rows: &mut Vec<ExecRow>, orders: [Order; 2]) {
+fn retry_leg(
+    rows: &[ExecRow],
+    attempt_id: &str,
+    exchange: &str,
+    venues: &Venues,
+    http: &reqwest::Client,
+    in_flight: &mut HashMap<PairKey, AttemptId>,
+    notes: &mpsc::Sender<Note>,
+) -> Result<(), String> {
+    let attempt = AttemptId::parse_str(attempt_id).map_err(|_| "order is gone".to_string())?;
+    let name = view::parse_exchange(exchange).ok_or_else(|| format!("unknown exchange {exchange}"))?;
+    let row = rows
+        .iter()
+        .find(|row| row.attempt_id == attempt && row.exchange == name)
+        .ok_or_else(|| "order is gone".to_string())?;
+    if !matches!(row.status, OrderStatus::Cancelled | OrderStatus::Partial) {
+        return Err("order is not failed".into());
+    }
+    let remaining = row.amount - row.filled;
+    if remaining <= Decimal::ZERO {
+        return Err("nothing left to retry".into());
+    }
+    let key = attempt_key(rows, attempt, &row.market, name);
+    if in_flight.contains_key(&key) {
+        return Err("pair is already in flight".into());
+    }
+    launch_leg(
+        venues,
+        http,
+        &row.market,
+        name,
+        row.side,
+        remaining,
+        row.price,
+        key,
+        in_flight,
+        notes,
+    );
+    Ok(())
+}
+
+fn attempt_key(rows: &[ExecRow], attempt: AttemptId, market: &Market, fallback: ExchangeName) -> PairKey {
+    let buy = rows
+        .iter()
+        .find(|row| row.attempt_id == attempt && row.side == OrderSide::Buy)
+        .map(|row| row.exchange)
+        .unwrap_or(fallback);
+    let sell = rows
+        .iter()
+        .find(|row| row.attempt_id == attempt && row.side == OrderSide::Sell)
+        .map(|row| row.exchange)
+        .unwrap_or(fallback);
+    execute::pair_key(market, buy, sell)
+}
+
+fn launch_leg(
+    venues: &Venues,
+    http: &reqwest::Client,
+    market: &Market,
+    name: ExchangeName,
+    side: OrderSide,
+    amount: Decimal,
+    price: Decimal,
+    key: PairKey,
+    in_flight: &mut HashMap<PairKey, AttemptId>,
+    notes: &mpsc::Sender<Note>,
+) {
+    let attempt = uuid_now();
+    in_flight.insert(key.clone(), attempt);
+    let http = http.clone();
+    let venue = venues.get(name);
+    let market = market.clone();
+    let notes = notes.clone();
+    tokio::spawn(async move {
+        let (tx, mut rx) = mpsc::channel::<Order>(8);
+        let notes_forward = notes.clone();
+        let forward = tokio::spawn(async move {
+            while let Some(order) = rx.recv().await {
+                if notes_forward.send(Note::Orders(vec![order])).await.is_err() {
+                    break;
+                }
+            }
+        });
+        run_leg(&http, &venue, &market, side, amount, price, attempt, &tx).await;
+        drop(tx);
+        let _ = forward.await;
+        let _ = notes.send(Note::Finished { key, attempt }).await;
+    });
+}
+
+fn upsert(rows: &mut Vec<ExecRow>, orders: Vec<Order>) {
+    let Some(first) = orders.first() else {
+        return;
+    };
     let time = rows
         .iter()
-        .find(|row| row.attempt_id == orders[0].attempt_id)
+        .find(|row| row.attempt_id == first.attempt_id)
         .map(|row| row.time.clone())
         .unwrap_or_else(execute::clock);
     for order in orders {

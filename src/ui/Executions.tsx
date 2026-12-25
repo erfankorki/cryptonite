@@ -4,6 +4,8 @@ import { Feed, type ChargeList, type ExecutionList, type ExecutionRow } from "cr
 
 import { formatNumber } from "../util/number";
 import {
+  ActionButton,
+  errorClass,
   mutedClass,
   tableBodyClass,
   tableCellTextClass,
@@ -26,7 +28,15 @@ function statusClass(status: string) {
   return tableCellTextClass;
 }
 
-function ExecutionLine(props: { row: Accessor<ExecutionRow> }) {
+function failed(status: string) {
+  return status === "Cancelled" || status === "Partial";
+}
+
+function ExecutionLine(props: {
+  row: Accessor<ExecutionRow>;
+  busy: Accessor<string>;
+  onRetry: (row: ExecutionRow) => void;
+}) {
   const row = props.row;
   return (
     <TableRow class={tableRowClass}>
@@ -46,7 +56,18 @@ function ExecutionLine(props: { row: Accessor<ExecutionRow> }) {
         <Text class={tableNumClass}>{formatNumber(row().price)}</Text>
       </TableCell>
       <TableCell class="flex-1 p-2">
-        <Text class={statusClass(row().status)}>{row().status}</Text>
+        <View class="flex-row items-center gap-2">
+          <Text class={statusClass(row().status)}>{row().status}</Text>
+          <If when={failed(row().status)}>
+            <ActionButton
+              label="Retry"
+              size="compact"
+              accessibilityLabel={`Retry ${row().side} on ${row().exchange}`}
+              disabled={props.busy() === `${row().attemptId}:${row().exchange}`}
+              onPress={() => props.onRetry(row())}
+            />
+          </If>
+        </View>
       </TableCell>
     </TableRow>
   );
@@ -76,6 +97,19 @@ export function Executions(props: {
   charges: Accessor<ChargeList | undefined>;
 }) {
   const openKey = signal("");
+  const error = signal("");
+  const busy = signal("");
+  const retry = async (row: ExecutionRow) => {
+    error.set("");
+    busy.set(`${row.attemptId}:${row.exchange}`);
+    try {
+      await Feed.retryExec(row.attemptId, row.exchange);
+    } catch (err) {
+      error.set(String(err));
+    } finally {
+      busy.set("");
+    }
+  };
   effect(() => {
     const notices = props.charges()?.notices ?? [];
     const current = openKey();
@@ -135,12 +169,15 @@ export function Executions(props: {
                 <Table class={tableBodyClass}>
                   <TableBody>
                     <Each of={list().rows} key="index">
-                      {(row) => <ExecutionLine row={row} />}
+                      {(row) => <ExecutionLine row={row} busy={busy} onRetry={(next) => void retry(next)} />}
                     </Each>
                   </TableBody>
                 </Table>
               </If>
             </Scroll>
+            <If when={Boolean(error())}>
+              <Text class={errorClass}>{error()}</Text>
+            </If>
           </View>
         )}
       </If>

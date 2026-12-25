@@ -51,7 +51,7 @@ flowchart TB
 
 **Wallets.** Choose an exchange. The pane lists balances, including USDT and IRT cash.
 
-**Executions.** Lists orders Cryptonite placed and their status. If a wallet has no coin for a pair, the app asks you to charge that wallet. The Dry run switch stops automatic orders for this session. Automatic orders also stop when `config.toml` has `dryrun = true`.
+**Executions.** Lists orders Cryptonite placed and their status. Cancelled and Partial rows have Retry, which places that same leg again for the unfilled amount. If a wallet has no coin for a pair, the app asks you to charge that wallet. The Dry run switch stops automatic orders for this session. Automatic orders also stop when `config.toml` has `dryrun = true`.
 
 **Opportunities.** Lists arbitrage routes, ranked by expected gain. When Dry run is on, each row has Manual Exec. That opens the buy and sell forms for the pair, prefilled with the size auto execution would have sent. Execute places those two orders from the dialog values.
 

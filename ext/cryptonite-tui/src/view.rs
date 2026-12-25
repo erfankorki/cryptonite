@@ -148,6 +148,7 @@ pub struct Totals {
 /// One filled or resting leg.
 #[derive(Clone, Debug, PartialEq, JsObject)]
 pub struct ExecutionRow {
+    pub attempt_id: String,
     pub time: String,
     pub exchange: String,
     pub side: String,
@@ -332,6 +333,7 @@ pub fn project(name: ExchangeName, result: &Result<OrderBook, ExchangeError>) ->
 pub fn project_executions(rows: &[ExecRow]) -> Vec<ExecutionRow> {
     rows.iter()
         .map(|row| ExecutionRow {
+            attempt_id: row.attempt_id.to_string(),
             time: row.time.clone(),
             exchange: format!("{:?}", row.exchange),
             side: match row.side {

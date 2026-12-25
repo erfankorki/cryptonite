@@ -190,6 +190,24 @@ impl Feed {
         rx.recv_timeout(MANUAL_WAIT)
             .map_err(|_| "manual execute timed out".to_string())?
     }
+
+    pub fn retry_exec(
+        attempt_id: String,
+        exchange: String,
+        _cx: &mut ModuleCx,
+    ) -> Result<(), String> {
+        let live = ensure_feed()?;
+        let (reply, rx) = std::sync::mpsc::channel();
+        live.manual
+            .try_send(feed::Manual::Retry {
+                attempt_id,
+                exchange,
+                reply,
+            })
+            .map_err(|err| err.to_string())?;
+        rx.recv_timeout(MANUAL_WAIT)
+            .map_err(|_| "retry timed out".to_string())?
+    }
 }
 
 fn ensure_feed() -> Result<Live, String> {
