@@ -12,9 +12,9 @@ tabdeal = "https://api1.tabdeal.org/"
 # Percent. Ceiling used when judging whether an arbitrage leg clears fees.
 [trade_fees]
 nobitex = 0.1
-wallex = 0.3
+wallex = 0.25
 bitpin = 0.35
-ramzinex = 0.10
+ramzinex = 0.20
 tabdeal = 0.35
 
 # Percent points, same units as trade_fees. A leg is shown when net >= this.
