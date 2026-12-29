@@ -1,6 +1,6 @@
 import { effect, Scroll, signal, Text, View, type Accessor } from "nsh";
 import { Dialog, Input, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "nsh/base";
-import { Feed, type Opportunity, type OrderBooks } from "cryptonite-tui";
+import { Feed, type ChargeTicket, type Opportunity, type OrderBooks } from "cryptonite-tui";
 
 import { formatNumber } from "../util/number";
 import {
@@ -50,6 +50,7 @@ function OpportunityRow(props: {
   row: Accessor<Opportunity>;
   dryRun: boolean;
   onManual: (row: Opportunity) => void;
+  onCharge: (row: Opportunity, venue: string) => void;
 }) {
   const row = props.row;
   return (
@@ -77,14 +78,28 @@ function OpportunityRow(props: {
         </Text>
       </TableCell>
       <If when={props.dryRun}>
-        <TableCell class="w-36 shrink-0 p-2">
-          <ActionButton
-            label="Manual Exec"
-            variant="primary"
-            size="compact"
-            accessibilityLabel="Manual Exec"
-            onPress={() => props.onManual(row())}
-          />
+        <TableCell class="w-44 shrink-0 p-2">
+          <View class="gap-1">
+            <ActionButton
+              label="Manual Exec"
+              variant="primary"
+              size="compact"
+              accessibilityLabel="Manual Exec"
+              onPress={() => props.onManual(row())}
+            />
+            <ActionButton
+              label={`Charge ${row().buy}`}
+              size="compact"
+              accessibilityLabel={`Charge ${row().buy}`}
+              onPress={() => props.onCharge(row(), row().buy)}
+            />
+            <ActionButton
+              label={`Charge ${row().sell}`}
+              size="compact"
+              accessibilityLabel={`Charge ${row().sell}`}
+              onPress={() => props.onCharge(row(), row().sell)}
+            />
+          </View>
         </TableCell>
       </If>
     </TableRow>
@@ -135,7 +150,10 @@ function LegForm(props: {
   );
 }
 
-export function Opportunities(props: { board: Accessor<OrderBooks>; dryRun: Accessor<boolean> }) {
+export function Opportunities(props: {
+  board: Accessor<OrderBooks>;
+  dryRun: Accessor<boolean>;
+}) {
   const open = signal(false);
   const error = signal("");
   const buy = signal("");
@@ -149,6 +167,21 @@ export function Opportunities(props: { board: Accessor<OrderBooks>; dryRun: Acce
   const buyPrice = signal("");
   const sellPrice = signal("");
   const feeCost = signal("");
+  const chargeOpen = signal(false);
+  const chargeBuy = signal("");
+  const chargeSell = signal("");
+  const chargeVenue = signal("");
+  const chargeSide = signal<"Buy" | "Sell">("Buy");
+  const chargeBase = signal("");
+  const chargeQuote = signal("");
+  const chargeAmount = signal("");
+  const chargeTotal = signal("");
+  const chargePrice = signal("");
+  const chargeFee = signal("");
+  const chargeCap = signal("");
+  const chargeBid = signal("");
+  const chargeDetail = signal("");
+  const chargeCan = signal(false);
   const edge = () => execEdge(buyAmount(), buyPrice(), sellPrice(), feeCost());
 
   const syncFromAmount = (amountText: string) => {
@@ -171,9 +204,29 @@ export function Opportunities(props: { board: Accessor<OrderBooks>; dryRun: Acce
     setTotal(totalText);
   };
 
+  const syncChargeAmount = (amountText: string) => {
+    chargeAmount.set(amountText);
+    const amount = parseDec(amountText);
+    const price = parseDec(chargePrice());
+    if (amount !== null && price !== null) chargeTotal.set(decText(amount * price));
+    chargeCan.set(amount !== null && amount > 0);
+  };
+
+  const syncChargeTotal = (totalText: string) => {
+    chargeTotal.set(totalText);
+    const total = parseDec(totalText);
+    const price = parseDec(chargePrice());
+    if (total === null || price === null || price === 0) return;
+    syncChargeAmount(decText(total / price));
+    chargeTotal.set(totalText);
+  };
+
   effect(() => {
     if (!props.dryRun() && open()) {
       open.set(false);
+    }
+    if (!props.dryRun() && chargeOpen()) {
+      chargeOpen.set(false);
     }
   });
 
@@ -208,9 +261,49 @@ export function Opportunities(props: { board: Accessor<OrderBooks>; dryRun: Acce
     }
   };
 
+  const openCharge = async (row: Opportunity, venue: string) => {
+    error.set("");
+    try {
+      const ticket: ChargeTicket = await Feed.previewChargeWallet(row.buy, row.sell, venue);
+      chargeBuy.set(ticket.buy);
+      chargeSell.set(ticket.sell);
+      chargeVenue.set(ticket.venue);
+      chargeSide.set(ticket.side === "Sell" ? "Sell" : "Buy");
+      chargeBase.set(ticket.base);
+      chargeQuote.set(ticket.quote);
+      chargeAmount.set(ticket.amount);
+      chargePrice.set(ticket.price);
+      chargeTotal.set(ticket.total);
+      chargeFee.set(ticket.fee);
+      chargeCap.set(ticket.capPercent);
+      chargeBid.set(ticket.bid);
+      chargeDetail.set(ticket.detail);
+      chargeCan.set(ticket.canExecute);
+      chargeOpen.set(true);
+    } catch (err) {
+      error.set(String(err));
+    }
+  };
+
+  const executeCharge = async () => {
+    error.set("");
+    try {
+      await Feed.executeChargeWallet(
+        chargeBuy(),
+        chargeSell(),
+        chargeVenue(),
+        chargeAmount(),
+        chargePrice(),
+      );
+      chargeOpen.set(false);
+    } catch (err) {
+      error.set(String(err));
+    }
+  };
+
   return (
     <View class="flex-1 gap-2">
-      <If when={Boolean(error()) && !open()}>
+      <If when={Boolean(error()) && !open() && !chargeOpen()}>
         <Text class={errorClass}>{error()}</Text>
       </If>
       <View class="flex-1">
@@ -235,7 +328,7 @@ export function Opportunities(props: { board: Accessor<OrderBooks>; dryRun: Acce
               <Text class={`${tableHeadTextClass} text-right`}>{`Gain (${props.board().quote})`}</Text>
             </TableHead>
             <If when={props.dryRun()}>
-              <TableHead class="w-36 shrink-0 px-2 py-1">
+              <TableHead class="w-44 shrink-0 px-2 py-1">
                 <Text class={tableHeadTextClass}> </Text>
               </TableHead>
             </If>
@@ -250,7 +343,12 @@ export function Opportunities(props: { board: Accessor<OrderBooks>; dryRun: Acce
               <TableBody>
                 <Each of={props.board().opportunities} key="index">
                   {(row) => (
-                    <OpportunityRow row={row} dryRun={props.dryRun()} onManual={openManual} />
+                    <OpportunityRow
+                      row={row}
+                      dryRun={props.dryRun()}
+                      onManual={openManual}
+                      onCharge={openCharge}
+                    />
                   )}
                 </Each>
               </TableBody>
@@ -327,6 +425,57 @@ export function Opportunities(props: { board: Accessor<OrderBooks>; dryRun: Acce
               variant="primary"
               accessibilityLabel="Execute"
               onPress={() => void execute()}
+            />
+          </View>
+        </View>
+      </Dialog>
+      <Dialog
+        open={chargeOpen()}
+        accessibilityLabel="Charge wallet"
+        closeOnEscape
+        closeOnBackdropPress
+        backdropClass={backdropClass}
+        class={`m-auto ${dialogClass}`}
+        onOpenChange={({ open: next }) => chargeOpen.set(next)}
+      >
+        <View class="gap-2">
+          <View class="flex-row items-center gap-2">
+            <Text class="flex-1 text-sm font-semibold text-foreground">Charge wallet</Text>
+            <ActionButton label="Close" onPress={() => chargeOpen.set(false)} />
+          </View>
+          <Text class="text-xs text-muted-foreground">
+            {chargeSide() === "Sell"
+              ? `Sell ${chargeBase()}/${chargeQuote()} as taker. Cap ${formatNumber(chargeCap(), 2)}% below ask ${formatNumber(chargeBid())}. Fee ${formatNumber(chargeFee(), 2)}%.`
+              : `Buy ${chargeBase()}/${chargeQuote()} as taker. Cap ${formatNumber(chargeCap(), 2)}% above bid ${formatNumber(chargeBid())}. Fee ${formatNumber(chargeFee(), 2)}%.`}
+          </Text>
+          <Text class="text-xs text-muted-foreground">{chargeDetail()}</Text>
+          <LegForm
+            title={`${chargeVenue()} ${chargeBase()}/${chargeQuote()}`}
+            side={chargeSide()}
+            amountUnit={chargeBase()}
+            quote={chargeQuote()}
+            amount={chargeAmount}
+            total={chargeTotal}
+            price={chargePrice}
+            onAmount={syncChargeAmount}
+            onTotal={syncChargeTotal}
+            onPrice={(value) => {
+              chargePrice.set(value);
+              const amount = parseDec(chargeAmount());
+              const price = parseDec(value);
+              if (amount !== null && price !== null) chargeTotal.set(decText(amount * price));
+            }}
+          />
+          <If when={Boolean(error())}>
+            <Text class={errorClass}>{error()}</Text>
+          </If>
+          <View class="items-center mt-4">
+            <ActionButton
+              label="Execute"
+              variant="primary"
+              accessibilityLabel="Execute charge"
+              disabled={!chargeCan()}
+              onPress={() => void executeCharge()}
             />
           </View>
         </View>

@@ -18,7 +18,7 @@ use rust_decimal::Decimal;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 
-use crate::view::{self, ManualTicket};
+use crate::view::{self, ChargeTicket, ManualTicket};
 
 pub struct Update {
     pub market: Arc<Market>,
@@ -82,6 +82,20 @@ pub enum Manual {
         exchange: String,
         reply: std::sync::mpsc::Sender<Result<(), String>>,
     },
+    ChargePreview {
+        buy: String,
+        sell: String,
+        venue: String,
+        reply: std::sync::mpsc::Sender<Result<ChargeTicket, String>>,
+    },
+    ChargeExecute {
+        buy: String,
+        sell: String,
+        venue: String,
+        amount: String,
+        price: String,
+        reply: std::sync::mpsc::Sender<Result<(), String>>,
+    },
 }
 
 pub fn start(
@@ -113,6 +127,7 @@ pub fn start(
                 let trade_settings = settings.clone();
                 let trade_client = client.clone();
                 let (wallet_watch, wallet_rx_exec) = watch::channel([None, None, None, None, None]);
+                let (book_watch, book_rx_exec) = watch::channel([None, None, None, None, None]);
                 tokio::spawn(supervise(
                     trade_settings,
                     trade_client,
@@ -122,6 +137,7 @@ pub fn start(
                     board_tx,
                     halt_rx,
                     wallet_rx_exec,
+                    book_rx_exec,
                 ));
                 for name in ExchangeName::ALL {
                     let wallet_tx = wallet_tx.clone();
@@ -152,15 +168,28 @@ pub fn start(
                 tokio::spawn(poll_stats(settings.clone(), client.clone(), stats_tx, totals_open));
                 loop {
                     let market = selection.borrow_and_update().clone();
+                    book_watch.send_replace([None, None, None, None, None]);
                     let mut polls = JoinSet::new();
                     for name in ExchangeName::ALL {
                         let tx = tx.clone();
                         let client = client.clone();
                         let market = market.clone();
+                        let selected = selection.clone();
+                        let book_watch = book_watch.clone();
                         let exchange = ExchangeClient::from_settings(name, &settings);
                         polls.spawn(async move {
                             loop {
                                 let result = exchange.get_order_book(&client, &market).await;
+                                if Arc::ptr_eq(&market, &selected.borrow()) {
+                                    match &result {
+                                        Ok(book) => book_watch.send_modify(|slots| {
+                                            slots[slot(name)] = Some(book.clone());
+                                        }),
+                                        Err(_) => book_watch.send_modify(|slots| {
+                                            slots[slot(name)] = None;
+                                        }),
+                                    }
+                                }
                                 let update = Update {
                                     market: market.clone(),
                                     name,
@@ -303,6 +332,7 @@ async fn supervise(
     board: watch::Sender<Board>,
     mut halt: watch::Receiver<bool>,
     wallet_watch: watch::Receiver<[Option<Wallet>; 5]>,
+    book_watch: watch::Receiver<[Option<OrderBook>; 5]>,
 ) {
     let config_dryrun = settings.dryrun;
     let venues = Venues::new(&settings);
@@ -314,6 +344,7 @@ async fn supervise(
     let mut muted = Vec::new();
     let mut in_flight: HashMap<PairKey, AttemptId> = HashMap::new();
     let (notes_tx, mut notes_rx) = mpsc::channel(64);
+    load_steps(&http, &settings, &mut steps, &mut steps_loaded).await;
 
     loop {
         tokio::select! {
@@ -432,6 +463,51 @@ async fn supervise(
                             &http,
                             &mut in_flight,
                             &notes_tx,
+                        );
+                        let _ = reply.send(result);
+                    }
+                    Manual::ChargePreview {
+                        buy,
+                        sell,
+                        venue,
+                        reply,
+                    } => {
+                        let books = book_watch.borrow().clone();
+                        let ticket = preview_charge(
+                            &latest,
+                            &buy,
+                            &sell,
+                            &venue,
+                            &steps,
+                            &books,
+                            &settings.trade_fees,
+                        );
+                        let _ = reply.send(ticket);
+                    }
+                    Manual::ChargeExecute {
+                        buy,
+                        sell,
+                        venue,
+                        amount,
+                        price,
+                        reply,
+                    } => {
+                        let books = book_watch.borrow().clone();
+                        let result = execute_charge(
+                            &latest,
+                            &buy,
+                            &sell,
+                            &venue,
+                            &amount,
+                            &price,
+                            &steps,
+                            &books,
+                            &venues,
+                            &http,
+                            &mut in_flight,
+                            &notes_tx,
+                            config_dryrun,
+                            &halt,
                         );
                         let _ = reply.send(result);
                     }
@@ -622,6 +698,125 @@ fn preview_manual(
         sell_total: view::text(amount * leg.bid),
         fee_cost: view::text(fees.fee(leg.buy) + fees.fee(leg.sell)),
     })
+}
+
+fn preview_charge(
+    intent: &Intent,
+    buy: &str,
+    sell: &str,
+    venue: &str,
+    steps: &Steps,
+    books: &[Option<OrderBook>; 5],
+    fees: &TradeFees,
+) -> Result<ChargeTicket, String> {
+    let buy_name = view::parse_exchange(buy).ok_or_else(|| format!("unknown exchange {buy}"))?;
+    let sell_name = view::parse_exchange(sell).ok_or_else(|| format!("unknown exchange {sell}"))?;
+    let venue_name = view::parse_exchange(venue).ok_or_else(|| format!("unknown exchange {venue}"))?;
+    let leg = intent
+        .legs
+        .iter()
+        .find(|leg| leg.buy == buy_name && leg.sell == sell_name)
+        .ok_or_else(|| "opportunity is gone".to_string())?;
+    let buy_side = venue_name == leg.buy;
+    if !buy_side && venue_name != leg.sell {
+        return Err("venue is not in this opportunity".into());
+    }
+    let missing = if buy_side {
+        &intent.market.quote.symbol
+    } else {
+        &intent.market.base.symbol
+    };
+    let book = books[slot(venue_name)].as_ref();
+    let step = steps.get(venue_name, &intent.market);
+    let fill = if buy_side {
+        let bids = book.map(|book| book.bids.as_slice()).unwrap_or_default();
+        execute::charge_sell(bids, leg.amount, leg.ask, leg.net_percent, step)
+    } else {
+        let asks = book.map(|book| book.asks.as_slice()).unwrap_or_default();
+        execute::charge_buy(asks, leg.amount, leg.bid, leg.net_percent, step)
+    };
+    Ok(ChargeTicket {
+        buy: format!("{:?}", leg.buy),
+        sell: format!("{:?}", leg.sell),
+        venue: format!("{venue_name:?}"),
+        side: if buy_side { "Sell" } else { "Buy" }.into(),
+        missing: missing.clone(),
+        base: intent.market.base.symbol.clone(),
+        quote: intent.market.quote.symbol.clone(),
+        amount: view::text(fill.amount),
+        price: view::text(fill.price),
+        total: view::text(fill.amount * fill.price),
+        fee: view::text(fees.fee(venue_name)),
+        cap_percent: view::text(execute::charge_cap_percent(leg.net_percent)),
+        bid: view::text(if buy_side { leg.ask } else { leg.bid }),
+        detail: fill.detail,
+        can_execute: fill.amount > Decimal::ZERO,
+    })
+}
+
+fn execute_charge(
+    intent: &Intent,
+    buy: &str,
+    sell: &str,
+    venue: &str,
+    amount: &str,
+    price: &str,
+    steps: &Steps,
+    books: &[Option<OrderBook>; 5],
+    venues: &Venues,
+    http: &reqwest::Client,
+    in_flight: &mut HashMap<PairKey, AttemptId>,
+    notes: &mpsc::Sender<Note>,
+    config_dryrun: bool,
+    halt: &watch::Receiver<bool>,
+) -> Result<(), String> {
+    if !halted(config_dryrun, halt) {
+        return Err("dry run is off".into());
+    }
+    let buy_name = view::parse_exchange(buy).ok_or_else(|| format!("unknown exchange {buy}"))?;
+    let sell_name = view::parse_exchange(sell).ok_or_else(|| format!("unknown exchange {sell}"))?;
+    let venue_name = view::parse_exchange(venue).ok_or_else(|| format!("unknown exchange {venue}"))?;
+    let amount = parse_positive(amount, "amount")?;
+    let price = parse_positive(price, "price")?;
+    let key = execute::pair_key(&intent.market, buy_name, sell_name);
+    if in_flight.contains_key(&key) {
+        return Err("pair is already in flight".into());
+    }
+    let leg = intent
+        .legs
+        .iter()
+        .find(|leg| leg.buy == buy_name && leg.sell == sell_name)
+        .ok_or_else(|| "opportunity is gone".to_string())?;
+    let buy_side = venue_name == leg.buy;
+    if !buy_side && venue_name != leg.sell {
+        return Err("venue is not in this opportunity".into());
+    }
+    let book = books[slot(venue_name)]
+        .as_ref()
+        .ok_or_else(|| "book is not ready".to_string())?;
+    let step = steps.get(venue_name, &intent.market);
+    if buy_side {
+        execute::charge_sell_ok(&book.bids, amount, price, leg.ask, leg.net_percent, step)?;
+    } else {
+        execute::charge_ok(&book.asks, amount, price, leg.bid, leg.net_percent, step)?;
+    }
+    launch_leg(
+        venues,
+        http,
+        &intent.market,
+        venue_name,
+        if buy_side {
+            OrderSide::Sell
+        } else {
+            OrderSide::Buy
+        },
+        amount,
+        price,
+        key,
+        in_flight,
+        notes,
+    );
+    Ok(())
 }
 
 fn execute_manual(

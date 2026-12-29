@@ -61,6 +61,8 @@ pub struct Opportunity {
     pub bid: String,
     pub net_percent: String,
     pub gain: String,
+    /// Sell venue free base is zero and that wallet is ready.
+    pub sell_empty: bool,
 }
 
 /// Sized buy and sell a Manual Exec dialog opens with. Every number is decimal text.
@@ -77,6 +79,26 @@ pub struct ManualTicket {
     pub sell_total: String,
     /// Buy fee plus sell fee, in percent points. The dialog recomputes net from this.
     pub fee_cost: String,
+}
+
+/// One taker charge that restocks an empty venue. Every number is decimal text.
+#[derive(Clone, Debug, PartialEq, JsObject)]
+pub struct ChargeTicket {
+    pub buy: String,
+    pub sell: String,
+    pub venue: String,
+    pub side: String,
+    pub missing: String,
+    pub base: String,
+    pub quote: String,
+    pub amount: String,
+    pub price: String,
+    pub total: String,
+    pub fee: String,
+    pub cap_percent: String,
+    pub bid: String,
+    pub detail: String,
+    pub can_execute: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, JsObject)]
@@ -294,8 +316,34 @@ pub fn project_opportunities(legs: &[Leg]) -> Vec<Opportunity> {
             bid: text(leg.bid),
             net_percent: text(leg.net_percent),
             gain: text(leg.gain),
+            sell_empty: false,
         })
         .collect()
+}
+
+pub fn mark_sell_empty(opportunities: &mut [Opportunity], wallets: &Wallets, base: &str) {
+    for opp in opportunities {
+        opp.sell_empty = wallet_base_empty(wallets, &opp.sell, base);
+    }
+}
+
+fn wallet_base_empty(wallets: &Wallets, exchange: &str, base: &str) -> bool {
+    let Some(wallet) = wallets
+        .wallets
+        .iter()
+        .find(|wallet| wallet.exchange == exchange)
+    else {
+        return false;
+    };
+    if wallet.status != Status::Ready {
+        return false;
+    }
+    wallet
+        .rows
+        .iter()
+        .find(|row| row.currency.eq_ignore_ascii_case(base))
+        .map(|row| Decimal::from_str(&row.amount).unwrap_or(Decimal::ZERO) <= Decimal::ZERO)
+        .unwrap_or(true)
 }
 
 pub fn text(value: rust_decimal::Decimal) -> String {

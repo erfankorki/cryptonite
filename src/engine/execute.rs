@@ -7,7 +7,9 @@ use uuid::Uuid;
 
 pub type AttemptId = Uuid;
 
-use super::domain::models::{Coin, ExchangeName, Market, Order, OrderSide, OrderStatus};
+use super::domain::models::{
+    Coin, ExchangeName, Market, Order, OrderBookItem, OrderSide, OrderStatus,
+};
 use super::Leg;
 
 /// One venue's published size rule. Nobitex has none.
@@ -133,6 +135,297 @@ pub fn on_tick(price: Decimal, step: Option<Step>) -> Decimal {
     }
 }
 
+/// Buy limit snapped up so a taker still reaches the walked ask.
+pub fn on_tick_up(price: Decimal, step: Option<Step>) -> Decimal {
+    match step.and_then(|step| step.tick) {
+        Some(tick) => ceil_places(price, tick),
+        None => price,
+    }
+}
+
+/// Half the arb net, in percent points. A 5% net yields 2.5.
+pub fn charge_cap_percent(net_percent: Decimal) -> Decimal {
+    net_percent / Decimal::from(2)
+}
+
+/// Highest charge buy price that still leaves half the net.
+pub fn charge_cap(bid: Decimal, net_percent: Decimal) -> Decimal {
+    bid * (Decimal::ONE + charge_cap_percent(net_percent) / Decimal::from(100))
+}
+
+/// Lowest charge sell price that still leaves half the net.
+pub fn charge_floor(ask: Decimal, net_percent: Decimal) -> Decimal {
+    ask * (Decimal::ONE - charge_cap_percent(net_percent) / Decimal::from(100))
+}
+
+/// Taker buy sized from the ask book without crossing `cap`.
+#[derive(Debug, Clone)]
+pub struct ChargeFill {
+    pub amount: Decimal,
+    pub price: Decimal,
+    pub first: Decimal,
+    pub detail: String,
+}
+
+pub fn charge_buy(
+    asks: &[OrderBookItem],
+    want: Decimal,
+    bid: Decimal,
+    net_percent: Decimal,
+    step: Option<Step>,
+) -> ChargeFill {
+    let cap = charge_cap(bid, net_percent);
+    let mut levels: Vec<&OrderBookItem> = asks
+        .iter()
+        .filter(|level| level.price > Decimal::ZERO && level.quantity > Decimal::ZERO)
+        .collect();
+    levels.sort_by(|left, right| left.price.cmp(&right.price));
+    let (filled, worst, first) = walk_asks(&levels, want, cap, step);
+    let mut amount = filled;
+    let mut price = if worst > Decimal::ZERO {
+        on_tick_up(worst, step)
+    } else {
+        Decimal::ZERO
+    };
+    if amount > Decimal::ZERO {
+        amount = fit(amount, price, price, step, step).unwrap_or(Decimal::ZERO);
+        if amount > Decimal::ZERO && amount < filled {
+            let walked = walk_asks(&levels, amount, cap, step);
+            amount = walked.0;
+            price = if walked.1 > Decimal::ZERO {
+                on_tick_up(walked.1, step)
+            } else {
+                Decimal::ZERO
+            };
+            amount = fit(amount, price, price, step, step).unwrap_or(Decimal::ZERO);
+        }
+    }
+    if price > cap {
+        amount = Decimal::ZERO;
+        price = Decimal::ZERO;
+    }
+    let detail = if amount <= Decimal::ZERO {
+        if levels.is_empty() {
+            "No asks on the sell venue.".into()
+        } else if on_tick_up(levels[0].price, step) > cap {
+            "Best ask is above the half-net cap.".into()
+        } else {
+            "Book cannot fill a size that clears venue steps inside the cap.".into()
+        }
+    } else if amount < want {
+        format!(
+            "Cut from {} to {} so the limit stays inside the cap or the book.",
+            want.normalize(),
+            amount.normalize()
+        )
+    } else {
+        format!(
+            "Walked asks from {} to {}.",
+            first.normalize(),
+            worst.normalize()
+        )
+    };
+    ChargeFill {
+        amount,
+        price,
+        first,
+        detail,
+    }
+}
+
+/// Dialog values must still clear the cap, tick, steps, and latest asks.
+pub fn charge_ok(
+    asks: &[OrderBookItem],
+    amount: Decimal,
+    price: Decimal,
+    bid: Decimal,
+    net_percent: Decimal,
+    step: Option<Step>,
+) -> Result<(), String> {
+    if amount <= Decimal::ZERO || price <= Decimal::ZERO {
+        return Err("amount and price must be positive".into());
+    }
+    let cap = charge_cap(bid, net_percent);
+    if price > cap {
+        return Err("price eats more than half the net".into());
+    }
+    if on_tick(price, step) != price {
+        return Err("price is off the venue tick".into());
+    }
+    if fit(amount, price, price, step, step) != Some(amount) {
+        return Err("amount does not fit venue steps".into());
+    }
+    let mut levels: Vec<&OrderBookItem> = asks
+        .iter()
+        .filter(|level| level.price > Decimal::ZERO && level.quantity > Decimal::ZERO)
+        .collect();
+    levels.sort_by(|left, right| left.price.cmp(&right.price));
+    let (filled, _, _) = walk_asks(&levels, amount, price.min(cap), step);
+    if filled < amount {
+        return Err("book cannot fill that amount at this price".into());
+    }
+    Ok(())
+}
+
+/// Taker sell sized from the bid book without crossing `floor`.
+pub fn charge_sell(
+    bids: &[OrderBookItem],
+    want: Decimal,
+    ask: Decimal,
+    net_percent: Decimal,
+    step: Option<Step>,
+) -> ChargeFill {
+    let floor = charge_floor(ask, net_percent);
+    let mut levels: Vec<&OrderBookItem> = bids
+        .iter()
+        .filter(|level| level.price > Decimal::ZERO && level.quantity > Decimal::ZERO)
+        .collect();
+    levels.sort_by(|left, right| right.price.cmp(&left.price));
+    let (filled, worst, first) = walk_bids(&levels, want, floor, step);
+    let mut amount = filled;
+    let mut price = if worst > Decimal::ZERO {
+        on_tick(worst, step)
+    } else {
+        Decimal::ZERO
+    };
+    if amount > Decimal::ZERO {
+        amount = fit(amount, price, price, step, step).unwrap_or(Decimal::ZERO);
+        if amount > Decimal::ZERO && amount < filled {
+            let walked = walk_bids(&levels, amount, floor, step);
+            amount = walked.0;
+            price = if walked.1 > Decimal::ZERO {
+                on_tick(walked.1, step)
+            } else {
+                Decimal::ZERO
+            };
+            amount = fit(amount, price, price, step, step).unwrap_or(Decimal::ZERO);
+        }
+    }
+    if price < floor {
+        amount = Decimal::ZERO;
+        price = Decimal::ZERO;
+    }
+    let detail = if amount <= Decimal::ZERO {
+        if levels.is_empty() {
+            "No bids on the buy venue.".into()
+        } else if on_tick(levels[0].price, step) < floor {
+            "Best bid is below the half-net floor.".into()
+        } else {
+            "Book cannot fill a size that clears venue steps inside the floor.".into()
+        }
+    } else if amount < want {
+        format!(
+            "Cut from {} to {} so the limit stays inside the floor or the book.",
+            want.normalize(),
+            amount.normalize()
+        )
+    } else {
+        format!(
+            "Walked bids from {} to {}.",
+            first.normalize(),
+            worst.normalize()
+        )
+    };
+    ChargeFill {
+        amount,
+        price,
+        first,
+        detail,
+    }
+}
+
+/// Dialog values must still clear the floor, tick, steps, and latest bids.
+pub fn charge_sell_ok(
+    bids: &[OrderBookItem],
+    amount: Decimal,
+    price: Decimal,
+    ask: Decimal,
+    net_percent: Decimal,
+    step: Option<Step>,
+) -> Result<(), String> {
+    if amount <= Decimal::ZERO || price <= Decimal::ZERO {
+        return Err("amount and price must be positive".into());
+    }
+    let floor = charge_floor(ask, net_percent);
+    if price < floor {
+        return Err("price eats more than half the net".into());
+    }
+    if on_tick(price, step) != price {
+        return Err("price is off the venue tick".into());
+    }
+    if fit(amount, price, price, step, step) != Some(amount) {
+        return Err("amount does not fit venue steps".into());
+    }
+    let mut levels: Vec<&OrderBookItem> = bids
+        .iter()
+        .filter(|level| level.price > Decimal::ZERO && level.quantity > Decimal::ZERO)
+        .collect();
+    levels.sort_by(|left, right| right.price.cmp(&left.price));
+    let (filled, _, _) = walk_bids(&levels, amount, price.max(floor), step);
+    if filled < amount {
+        return Err("book cannot fill that amount at this price".into());
+    }
+    Ok(())
+}
+
+fn walk_asks(
+    levels: &[&OrderBookItem],
+    want: Decimal,
+    cap: Decimal,
+    step: Option<Step>,
+) -> (Decimal, Decimal, Decimal) {
+    let mut filled = Decimal::ZERO;
+    let mut worst = Decimal::ZERO;
+    let mut first = Decimal::ZERO;
+    if want <= Decimal::ZERO {
+        return (filled, worst, first);
+    }
+    for level in levels {
+        if on_tick_up(level.price, step) > cap {
+            break;
+        }
+        if first <= Decimal::ZERO {
+            first = level.price;
+        }
+        let take = (want - filled).min(level.quantity);
+        filled += take;
+        worst = level.price;
+        if filled >= want {
+            break;
+        }
+    }
+    (filled, worst, first)
+}
+
+fn walk_bids(
+    levels: &[&OrderBookItem],
+    want: Decimal,
+    floor: Decimal,
+    step: Option<Step>,
+) -> (Decimal, Decimal, Decimal) {
+    let mut filled = Decimal::ZERO;
+    let mut worst = Decimal::ZERO;
+    let mut first = Decimal::ZERO;
+    if want <= Decimal::ZERO {
+        return (filled, worst, first);
+    }
+    for level in levels {
+        if on_tick(level.price, step) < floor {
+            break;
+        }
+        if first <= Decimal::ZERO {
+            first = level.price;
+        }
+        let take = (want - filled).min(level.quantity);
+        filled += take;
+        worst = level.price;
+        if filled >= want {
+            break;
+        }
+    }
+    (filled, worst, first)
+}
+
 /// Round down to the coarser published step, then to a size whose notional
 /// fits every venue that published a quote precision. `None` when a minimum
 /// rejects it. Wallex cancels a toman order whose price × quantity is not a
@@ -208,6 +501,17 @@ fn clears(amount: Decimal, price: Decimal, step: Step) -> bool {
 fn trunc_places(value: Decimal, places: u32) -> Decimal {
     let factor = Decimal::from(10u64.pow(places.min(18)));
     (value * factor).trunc() / factor
+}
+
+fn ceil_places(value: Decimal, places: u32) -> Decimal {
+    let factor = Decimal::from(10u64.pow(places.min(18)));
+    let scaled = value * factor;
+    let trunc = scaled.trunc();
+    if scaled > trunc {
+        (trunc + Decimal::ONE) / factor
+    } else {
+        trunc / factor
+    }
 }
 
 /// `ponytail:` the modulus is a u128. A price that does not fit skips the leg

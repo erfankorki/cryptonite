@@ -12,8 +12,8 @@ use tokio::sync::watch;
 
 pub use view::{
     Book, ChargeList, ChargeNotice, ExchangeTotal, ExchangeWallet, ExecutionList, ExecutionRow,
-    Level, LogList, LogRow, ManualTicket, Opportunity, OrderBooks, QuoteTotals, Status, Totals,
-    WalletRow, Wallets,
+    ChargeTicket, Level, LogList, LogRow, ManualTicket, Opportunity, OrderBooks, QuoteTotals, Status,
+    Totals, WalletRow, Wallets,
 };
 
 const MANUAL_WAIT: Duration = Duration::from_secs(20);
@@ -208,6 +208,54 @@ impl Feed {
         rx.recv_timeout(MANUAL_WAIT)
             .map_err(|_| "retry timed out".to_string())?
     }
+
+    pub fn preview_charge_wallet(
+        buy: String,
+        sell: String,
+        venue: String,
+        _cx: &mut ModuleCx,
+    ) -> Result<ChargeTicket, String> {
+        let live = ensure_feed()?;
+        let (reply, rx) = std::sync::mpsc::channel();
+        live.manual
+            .try_send(feed::Manual::ChargePreview {
+                buy,
+                sell,
+                venue,
+                reply,
+            })
+            .map_err(|err| err.to_string())?;
+        rx.recv_timeout(MANUAL_WAIT)
+            .map_err(|_| "charge preview timed out".to_string())?
+    }
+
+    pub fn execute_charge_wallet(
+        buy: String,
+        sell: String,
+        venue: String,
+        amount: String,
+        price: String,
+        _cx: &mut ModuleCx,
+    ) -> Result<(), String> {
+        let live = ensure_feed()?;
+        let halted = live.config_dryrun || *live.halt.borrow();
+        if !halted {
+            return Err("dry run is off".into());
+        }
+        let (reply, rx) = std::sync::mpsc::channel();
+        live.manual
+            .try_send(feed::Manual::ChargeExecute {
+                buy,
+                sell,
+                venue,
+                amount,
+                price,
+                reply,
+            })
+            .map_err(|err| err.to_string())?;
+        rx.recv_timeout(MANUAL_WAIT)
+            .map_err(|_| "charge execute timed out".to_string())?
+    }
 }
 
 fn ensure_feed() -> Result<Live, String> {
@@ -270,6 +318,12 @@ fn ensure_feed() -> Result<Live, String> {
                 board.books[index] = view::project(name, &result);
                 board.opportunities = view::project_opportunities(&legs);
             });
+            board.update(|board| {
+                let base = board.base.clone();
+                global::<Wallets>().with_untracked(|wallets| {
+                    view::mark_sell_empty(&mut board.opportunities, wallets, &base);
+                });
+            });
         }
     });
     let execution_rows = global::<ExecutionList>();
@@ -299,6 +353,12 @@ fn ensure_feed() -> Result<Live, String> {
                     };
                     let index = view::slot(name);
                     wallets.update(|wallets| wallets.wallets[index] = view::project_wallet(name, &result));
+                    global::<OrderBooks>().update(|board| {
+                        let base = board.base.clone();
+                        wallets.with_untracked(|wallets| {
+                            view::mark_sell_empty(&mut board.opportunities, wallets, &base);
+                        });
+                    });
                     if *totals_watch.borrow() {
                         wallets.with_untracked(|wallets| {
                             totals.set(view::project_totals(wallets, &stats));

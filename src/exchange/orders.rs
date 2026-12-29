@@ -74,10 +74,16 @@ impl Steps {
         ramzinex: &str,
         tabdeal: &str,
     ) -> Self {
-        let wallex = wallex_steps(client, wallex).await.unwrap_or_default();
-        let bitpin = bitpin_steps(client, bitpin).await.unwrap_or_default();
-        let ramzinex = ramzinex::steps(client, ramzinex).await.unwrap_or_default();
-        let tabdeal = tabdeal_steps(client, tabdeal).await.unwrap_or_default();
+        let (wallex, bitpin, ramzinex, tabdeal) = tokio::join!(
+            wallex_steps(client, wallex),
+            bitpin_steps(client, bitpin),
+            ramzinex::steps(client, ramzinex),
+            tabdeal_steps(client, tabdeal),
+        );
+        let wallex = wallex.unwrap_or_default();
+        let bitpin = bitpin.unwrap_or_default();
+        let ramzinex = ramzinex.unwrap_or_default();
+        let tabdeal = tabdeal.unwrap_or_default();
         Self {
             wallex,
             bitpin,

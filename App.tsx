@@ -62,7 +62,12 @@ mount(() => {
               when={feed()}
               else={<Text class={feed.error() ? errorClass : mutedClass}>{feed.error() ? String(feed.error()) : "Loading…"}</Text>}
             >
-              {(board) => <Opportunities board={board()} dryRun={() => dryRun()?.() ?? true} />}
+              {(board) => (
+                <Opportunities
+                  board={board()}
+                  dryRun={() => dryRun()?.() ?? true}
+                />
+              )}
             </If>
           </Pane>
         </View>
