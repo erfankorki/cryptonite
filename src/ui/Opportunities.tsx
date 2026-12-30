@@ -74,7 +74,7 @@ function OpportunityRow(props: {
       </TableCell>
       <TableCell class={`w-0 flex-1 p-2 ${props.dryRun ? "border-r border-border" : ""}`}>
         <Text class={`flex-1 text-right text-sm font-mono ${edgeClass(row().gain)}`}>
-          {formatNumber(row().gain, 2)}
+          {`${row().aboveGainThreshold ? "✓ " : ""}${formatNumber(row().gain, 2)}`}
         </Text>
       </TableCell>
       <If when={props.dryRun}>
@@ -325,7 +325,7 @@ export function Opportunities(props: {
               <Text class={`${tableHeadTextClass} text-right`}>Net %</Text>
             </TableHead>
             <TableHead class={`w-0 flex-1 px-2 py-1 ${props.dryRun() ? "border-r border-border" : ""}`}>
-              <Text class={`${tableHeadTextClass} text-right`}>{`Gain (${props.board().quote})`}</Text>
+              <Text class={`${tableHeadTextClass} text-right`}>{`Gain (${props.board().quote}) ↓`}</Text>
             </TableHead>
             <If when={props.dryRun()}>
               <TableHead class="w-44 shrink-0 px-2 py-1">

@@ -84,7 +84,7 @@ pub struct PairKey {
 }
 
 pub fn pair_key(market: &Market, left: ExchangeName, right: ExchangeName) -> PairKey {
-    let (low, high) = if rank(left) <= rank(right) {
+    let (low, high) = if left.index() <= right.index() {
         (left, right)
     } else {
         (right, left)
@@ -563,14 +563,4 @@ fn lcm(left: u128, right: u128) -> Option<u128> {
         return None;
     }
     left.checked_div(gcd(left, right))?.checked_mul(right)
-}
-
-fn rank(name: ExchangeName) -> u8 {
-    match name {
-        ExchangeName::Nobitex => 0,
-        ExchangeName::Wallex => 1,
-        ExchangeName::Bitpin => 2,
-        ExchangeName::Ramzinex => 3,
-        ExchangeName::Tabdeal => 4,
-    }
 }

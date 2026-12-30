@@ -89,7 +89,7 @@ pub fn market_param(exchange: ExchangeName, market: &Market) -> String {
         ExchangeName::Nobitex => market.quote.symbol.to_uppercase(),
         ExchangeName::Bitpin => market.quote.symbol.to_uppercase(),
         ExchangeName::Ramzinex => market.quote.symbol.to_uppercase(),
-        ExchangeName::Tabdeal => market.quote.symbol.to_uppercase(),
+        ExchangeName::Tabdeal | ExchangeName::AbanTether => market.quote.symbol.to_uppercase(),
     };
 
     match exchange {
@@ -97,7 +97,7 @@ pub fn market_param(exchange: ExchangeName, market: &Market) -> String {
         ExchangeName::Nobitex => format!("{base}{quote}"),
         ExchangeName::Wallex => format!("{base}{quote}"),
         ExchangeName::Ramzinex => base,
-        ExchangeName::Tabdeal => format!("{base}{quote}"),
+        ExchangeName::Tabdeal | ExchangeName::AbanTether => format!("{base}{quote}"),
     }
 }
 
@@ -109,6 +109,7 @@ pub fn wallet_path(exchange: ExchangeName) -> &'static str {
         ExchangeName::Bitpin => "api/v1/wlt/wallets/?service=main&limit=200",
         ExchangeName::Ramzinex => "users/me/funds/summaryDesktop",
         ExchangeName::Tabdeal => "r/api/v1/account",
+        ExchangeName::AbanTether => "api/v1/accounting/balances?type=spot",
     }
 }
 
@@ -127,6 +128,7 @@ pub fn stats_path(exchange: ExchangeName) -> &'static str {
         ExchangeName::Bitpin => "api/v1/mkt/tickers/",
         ExchangeName::Ramzinex => "pairs",
         ExchangeName::Tabdeal => "r/api/v1/exchangeInfo",
+        ExchangeName::AbanTether => "api/v2/manager/coins",
     }
 }
 
@@ -138,6 +140,7 @@ pub fn orderbook_path(exchange: ExchangeName, market: &Market) -> String {
         ExchangeName::Bitpin => format!("api/v1/mth/orderbook/{param}/"),
         ExchangeName::Ramzinex => format!("orderbooks/{param}/buys_sells"),
         ExchangeName::Tabdeal => format!("r/api/v1/depth?symbol={param}"),
+        ExchangeName::AbanTether => format!("api/v1/manager/otc/ticker?coin={}", market.base.symbol),
     }
 }
 

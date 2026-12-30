@@ -288,35 +288,33 @@ fn ensure_feed() -> Result<Live, String> {
     let current = selection.clone();
     let board = global::<OrderBooks>();
     spawn(async move {
-        let mut prints: [Option<CachedBook>; 5] = [None, None, None, None, None];
-        while let Some(feed::Update {
-            market,
-            name,
-            result,
-        }) = updates.recv().await
-        {
-            // A previous request for the same pair can still be queued.
+        while updates.changed().await.is_ok() {
+            let Some(update) = updates.borrow_and_update().clone() else { continue };
+            let market = update.market.clone();
             if !Arc::ptr_eq(&market, &current.borrow()) {
                 continue;
             }
-            let index = view::slot(name);
-            match &result {
-                Ok(book) => {
-                    prints[index] = Some(CachedBook {
-                        market: Arc::clone(&market),
-                        book: book.clone(),
-                    })
+            let prints = std::array::from_fn(|i| update.snapshots[i].current().map(|book| CachedBook {
+                market: market.clone(), book: book.clone(),
+            }));
+            let books = ExchangeName::ALL.into_iter().map(|name| {
+                let snapshot = &update.snapshots[name.index()];
+                let result = snapshot.current().cloned().ok_or_else(||
+                    cryptonite::exchange::ExchangeError::Api(snapshot.error.clone().unwrap_or_else(|| "stale depth".into())));
+                let mut book = view::project(name, &result);
+                if result.is_ok() {
+                    book.title = format!("{} · {}", book.title, snapshot.source);
                 }
-                Err(_) => prints[index] = None,
-            }
+                book
+            }).collect();
             let legs = opportunities(&snapshots(&prints, &market), |venue| fees.fee(venue), min_net);
             let _ = intents.send_replace(Intent {
                 market: (*market).clone(),
                 legs: legs.clone(),
             });
             board.update(|board| {
-                board.books[index] = view::project(name, &result);
-                board.opportunities = view::project_opportunities(&legs);
+                board.books = books;
+                board.opportunities = view::project_opportunities(&legs, &market.quote.symbol);
             });
             board.update(|board| {
                 let base = board.base.clone();
@@ -343,7 +341,7 @@ fn ensure_feed() -> Result<Live, String> {
     let wallets = global::<Wallets>();
     let totals = global::<Totals>();
     spawn(async move {
-        let mut stats: [view::ExchangeStats; 5] = Default::default();
+        let mut stats: [view::ExchangeStats; ExchangeName::COUNT] = Default::default();
         let mut totals_watch = totals_open.subscribe();
         loop {
             tokio::select! {
@@ -351,7 +349,7 @@ fn ensure_feed() -> Result<Live, String> {
                     let Some(feed::WalletUpdate { name, result }) = wallet else {
                         break;
                     };
-                    let index = view::slot(name);
+                    let index = name.index();
                     wallets.update(|wallets| wallets.wallets[index] = view::project_wallet(name, &result));
                     global::<OrderBooks>().update(|board| {
                         let base = board.base.clone();
@@ -372,7 +370,7 @@ fn ensure_feed() -> Result<Live, String> {
                     if !*totals_watch.borrow() {
                         continue;
                     }
-                    view::apply_stats(&mut stats[view::slot(name)], &result);
+                    view::apply_stats(&mut stats[name.index()], &result);
                     wallets.with_untracked(|wallets| {
                         totals.set(view::project_totals(wallets, &stats));
                     });
@@ -416,7 +414,7 @@ struct CachedBook {
 }
 
 fn snapshots<'a>(
-    prints: &'a [Option<CachedBook>; 5],
+    prints: &'a [Option<CachedBook>; ExchangeName::COUNT],
     market: &Arc<Market>,
 ) -> Vec<BookSnapshot<'a>> {
     prints
@@ -445,4 +443,74 @@ fn market(base: String, quote: String) -> Arc<Market> {
 #[native_module("cryptonite-tui")]
 fn native(registry: &mut Registry) {
     registry.module::<Feed>();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cryptonite::engine::domain::models::OrderBookItem;
+    use rust_decimal::Decimal;
+
+    #[test]
+    fn opportunity_rows_prioritize_gain_over_percentage_and_mark_only_above_threshold() {
+        for (quote, minimum) in [("IRT", 1_000_000), ("USDT", 5)] {
+            let market = market("BTC".into(), quote.into());
+            let book = |ask: bool, price: i32, quantity: Decimal| {
+                let level = OrderBookItem { price: price.into(), quantity };
+                OrderBook {
+                    market: (*market).clone(),
+                    asks: if ask { vec![level.clone()] } else { vec![] },
+                    bids: if ask { vec![] } else { vec![level] },
+                }
+            };
+            let min = Decimal::from(minimum);
+            let above = min + Decimal::new(1, 3);
+            let buy = book(true, 100, above);
+            let high_percent = book(false, 102, min / Decimal::TWO);
+            let high_gain = book(false, 101, above);
+            let below = book(false, 101, min - Decimal::ONE);
+            let books = [
+                BookSnapshot { exchange: ExchangeName::Nobitex, book: &buy },
+                BookSnapshot { exchange: ExchangeName::Wallex, book: &high_percent },
+                BookSnapshot { exchange: ExchangeName::Bitpin, book: &high_gain },
+                BookSnapshot { exchange: ExchangeName::Tabdeal, book: &below },
+            ];
+            let legs = opportunities(&books, |_| Decimal::ZERO, Decimal::ZERO);
+            let rows = view::project_opportunities(&legs, quote);
+            assert_eq!(rows.len(), 3);
+            assert_eq!(rows[0].gain, above.to_string());
+            assert_eq!(rows[0].net_percent, "1");
+            assert!(rows[0].above_gain_threshold);
+            assert_eq!(rows[1].gain, min.to_string());
+            assert_eq!(rows[1].net_percent, "2");
+            assert!(!rows[1].above_gain_threshold);
+            assert!(!rows[2].above_gain_threshold);
+        }
+    }
+
+    #[test]
+    fn all_six_slots_follow_the_selection_and_drop_old_irt_quotes() {
+        let irt = market("BTC".into(), "IRT".into());
+        let usdt = market("BTC".into(), "USDT".into());
+        let books = view::initial();
+        let wallets = view::initial_wallets();
+        let mut prints = [const { None }; ExchangeName::COUNT];
+        for venue in ExchangeName::ALL {
+            let i = venue.index();
+            assert_eq!(view::parse_exchange(&books[i].exchange), Some(venue));
+            assert_eq!(wallets[i].exchange, books[i].exchange);
+            prints[i] = Some(CachedBook {
+                market: irt.clone(),
+                book: OrderBook {
+                    market: (*irt).clone(),
+                    asks: vec![OrderBookItem { price: 100.into(), quantity: 1.into() }],
+                    bids: vec![],
+                },
+            });
+        }
+        let active = snapshots(&prints, &irt);
+        assert_eq!(active.len(), 6);
+        assert_eq!(active[5].exchange, ExchangeName::AbanTether);
+        assert!(snapshots(&prints, &usdt).is_empty());
+    }
 }

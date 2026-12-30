@@ -180,7 +180,7 @@ export function WalletPanel(props: { wallets: Accessor<Wallets>; totals: Accesso
             {(board) => (
               <Scroll class="max-h-80">
                 <View class="gap-2">
-                  <Each of={board().exchanges} key="exchange">
+                  <Each of={board().exchanges} key={(item) => item.exchange}>
                     {(row) => <TotalRow row={row} quote={quote} />}
                   </Each>
                   <View class="flex-row gap-2 rounded-md border border-primary bg-navy p-2">

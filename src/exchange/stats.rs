@@ -43,6 +43,7 @@ impl ExchangeClient {
         match self.name {
             ExchangeName::Wallex => wallex_prices(&payload, self.name, fetched.status),
             ExchangeName::Bitpin => Ok(bitpin_prices(&payload)),
+            ExchangeName::AbanTether => super::abantether::prices(&payload),
             ExchangeName::Nobitex | ExchangeName::Ramzinex | ExchangeName::Tabdeal => {
                 unreachable!("nobitex, ramzinex, and tabdeal stats use their own fetch")
             }
@@ -50,7 +51,7 @@ impl ExchangeClient {
     }
 }
 
-fn finish_quotes(
+pub(super) fn finish_quotes(
     mut usdt: HashMap<String, Decimal>,
     mut irt: HashMap<String, Decimal>,
 ) -> QuotePrices {

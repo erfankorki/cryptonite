@@ -11,14 +11,7 @@ use nsh_core::prelude::*;
 use rust_decimal::Decimal;
 
 pub const DEPTH: usize = 10;
-pub const DEFAULT_BASE: &str = "BTC";
-// Nobitex's /v2/options topCurrencies, excluding the quote USDT and 1K_SHIB,
-// plus tokenized oil (USOON), silver (SLVON), and copper (COPXON).
-const BASE_CURRENCIES: &[&str] = &[
-    DEFAULT_BASE, "ETH", "DOGE", "TRX", "ADA", "LTC", "XRP", "USOON", "SLVON", "COPXON",
-];
-pub const QUOTE: &str = "USDT";
-pub const QUOTES: &[&str] = &[QUOTE, "IRT"];
+pub use cryptonite::config::{BASE_CURRENCIES, DEFAULT_BASE, QUOTE, QUOTES};
 
 /// No fetch yet, rows ready to draw, or the last fetch failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PropEnum)]
@@ -61,6 +54,7 @@ pub struct Opportunity {
     pub bid: String,
     pub net_percent: String,
     pub gain: String,
+    pub above_gain_threshold: bool,
     /// Sell venue free base is zero and that wallet is ready.
     pub sell_empty: bool,
 }
@@ -298,14 +292,12 @@ pub fn initial_wallets() -> Vec<ExchangeWallet> {
     ExchangeName::ALL.into_iter().map(pending_wallet).collect()
 }
 
-pub fn slot(name: ExchangeName) -> usize {
-    ExchangeName::ALL
-        .iter()
-        .position(|exchange| *exchange == name)
-        .expect("exchange is in ExchangeName::ALL")
-}
-
-pub fn project_opportunities(legs: &[Leg]) -> Vec<Opportunity> {
+pub fn project_opportunities(legs: &[Leg], quote: &str) -> Vec<Opportunity> {
+    let threshold = match quote {
+        "IRT" => Some(Decimal::from(1_000_000)),
+        "USDT" => Some(Decimal::from(5)),
+        _ => None,
+    };
     legs.iter()
         .map(|leg| Opportunity {
             route: format!("{:?} → {:?}", leg.buy, leg.sell),
@@ -316,6 +308,7 @@ pub fn project_opportunities(legs: &[Leg]) -> Vec<Opportunity> {
             bid: text(leg.bid),
             net_percent: text(leg.net_percent),
             gain: text(leg.gain),
+            above_gain_threshold: threshold.is_some_and(|min| leg.gain > min),
             sell_empty: false,
         })
         .collect()
@@ -471,14 +464,14 @@ pub fn apply_stats(slot: &mut ExchangeStats, result: &Result<QuotePrices, Exchan
     }
 }
 
-pub fn project_totals(wallets: &Wallets, stats: &[ExchangeStats; 5]) -> Totals {
+pub fn project_totals(wallets: &Wallets, stats: &[ExchangeStats; ExchangeName::COUNT]) -> Totals {
     Totals {
         usdt: project_quote(wallets, stats, QUOTE),
         irt: project_quote(wallets, stats, "IRT"),
     }
 }
 
-fn project_quote(wallets: &Wallets, stats: &[ExchangeStats; 5], quote: &str) -> QuoteTotals {
+fn project_quote(wallets: &Wallets, stats: &[ExchangeStats; ExchangeName::COUNT], quote: &str) -> QuoteTotals {
     let exchanges: Vec<ExchangeTotal> = wallets
         .wallets
         .iter()

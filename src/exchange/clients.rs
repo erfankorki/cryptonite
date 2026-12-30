@@ -35,6 +35,7 @@ pub struct ExchangeClient {
     pub(super) base_url: String,
     pub(super) public_url: String,
     pub(super) auth: ExchangeAuth,
+    pub(super) aban: super::abantether::Rules,
     bitpin: Mutex<Option<BitpinTokens>>,
     ramzinex: Mutex<Option<RamzinexToken>>,
 }
@@ -46,6 +47,7 @@ impl ExchangeClient {
             base_url: settings.exchanges.url(name).to_string(),
             public_url: settings.exchanges.public_url(name).to_string(),
             auth: settings.auth.clone(),
+            aban: Default::default(),
             bitpin: Mutex::new(None),
             ramzinex: Mutex::new(None),
         }
@@ -60,6 +62,9 @@ impl MarketData for ExchangeClient {
     ) -> Result<OrderBook, ExchangeError> {
         if self.name == ExchangeName::Ramzinex {
             return ramzinex::order_book(client, &self.public_url, market).await;
+        }
+        if self.name == ExchangeName::AbanTether {
+            return self.aban_book(client, market).await;
         }
         let url = join_url(&self.base_url, &orderbook_path(self.name, market));
         let fetched = request_log::send(self.name, Call::OrderBook, client.get(url)).await?;
@@ -102,7 +107,7 @@ impl MarketData for ExchangeClient {
                     asks: parse_string_levels(&body.asks)?,
                 })
             }
-            ExchangeName::Ramzinex => unreachable!("ramzinex books use the public catalog"),
+            ExchangeName::Ramzinex | ExchangeName::AbanTether => unreachable!("custom book fetch"),
         }
     }
 }
@@ -179,6 +184,7 @@ impl WalletData for ExchangeClient {
             ExchangeName::Bitpin => self.bitpin_wallets(client).await,
             ExchangeName::Ramzinex => self.ramzinex_wallets(client).await,
             ExchangeName::Tabdeal => self.tabdeal_wallets(client).await,
+            ExchangeName::AbanTether => self.aban_wallet(client).await,
         }
     }
 }
@@ -416,7 +422,7 @@ impl ExchangeClient {
         request_log::decode_json(self.name, call, &fetched)
     }
 
-    fn wallet(&self, rows: impl IntoIterator<Item = (String, Decimal)>) -> Wallet {
+    pub(super) fn wallet(&self, rows: impl IntoIterator<Item = (String, Decimal)>) -> Wallet {
         Wallet {
             exchange: self.name,
             balances: rows
@@ -638,7 +644,7 @@ async fn ramzinex_balances(
     }
 }
 
-fn parse_json_decimal(value: &Value) -> Option<Decimal> {
+pub(super) fn parse_json_decimal(value: &Value) -> Option<Decimal> {
     match value {
         Value::String(text) => Decimal::from_str(text).ok(),
         Value::Number(number) => Decimal::from_str(&number.to_string())

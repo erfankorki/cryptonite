@@ -69,8 +69,8 @@ where
         right
             .gain
             .cmp(&left.gain)
-            .then(venue_rank(left.buy).cmp(&venue_rank(right.buy)))
-            .then(venue_rank(left.sell).cmp(&venue_rank(right.sell)))
+            .then(left.buy.index().cmp(&right.buy.index()))
+            .then(left.sell.index().cmp(&right.sell.index()))
     });
     legs
 }
@@ -122,14 +122,4 @@ fn tradable(levels: &[OrderBookItem]) -> impl Iterator<Item = &OrderBookItem> {
 fn same_market(left: &OrderBook, right: &OrderBook) -> bool {
     left.market.base.symbol == right.market.base.symbol
         && left.market.quote.symbol == right.market.quote.symbol
-}
-
-fn venue_rank(name: ExchangeName) -> u8 {
-    match name {
-        ExchangeName::Nobitex => 0,
-        ExchangeName::Wallex => 1,
-        ExchangeName::Bitpin => 2,
-        ExchangeName::Ramzinex => 3,
-        ExchangeName::Tabdeal => 4,
-    }
 }

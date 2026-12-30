@@ -3,11 +3,12 @@
 
 use std::collections::HashMap;
 use std::str::FromStr;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::engine::domain::models::{
@@ -55,6 +56,7 @@ pub struct Steps {
     bitpin: HashMap<String, Step>,
     ramzinex: HashMap<String, Step>,
     tabdeal: HashMap<String, Step>,
+    aban: super::abantether::Rules,
 }
 
 impl Steps {
@@ -64,6 +66,7 @@ impl Steps {
             bitpin: HashMap::new(),
             ramzinex: HashMap::new(),
             tabdeal: HashMap::new(),
+            aban: Default::default(),
         }
     }
 
@@ -89,7 +92,14 @@ impl Steps {
             bitpin,
             ramzinex,
             tabdeal,
+            aban: Default::default(),
         }
+    }
+
+    /// AbanTether publishes rules per coin. Share the book feed's current rules.
+    pub fn with_abantether(mut self, venue: &ExchangeClient) -> Self {
+        self.aban = venue.aban.clone();
+        self
     }
 
     pub fn get(&self, name: ExchangeName, market: &Market) -> Option<Step> {
@@ -103,6 +113,7 @@ impl Steps {
                 .get(&ramzinex_pair_key(&market.base.symbol, &market.quote.symbol))
                 .copied(),
             ExchangeName::Tabdeal => self.tabdeal.get(&symbol).copied(),
+            ExchangeName::AbanTether => self.aban.step(market),
         }
     }
 }
@@ -449,6 +460,7 @@ impl Trade for ExchangeClient {
                     .map(text_value)
                     .unwrap_or_default();
             }
+            ExchangeName::AbanTether => return self.aban_place(client, order).await,
             ExchangeName::Tabdeal => {
                 let payload = self
                     .tabdeal_send(
@@ -524,6 +536,7 @@ impl Trade for ExchangeClient {
                 let row = reply.payload.get("data").cloned().unwrap_or(reply.payload);
                 apply_fill(&mut order, &row, "filled_nr", ramzinex_closed(&row));
             }
+            ExchangeName::AbanTether => return self.aban_status(client, order).await,
             ExchangeName::Tabdeal => {
                 let payload = self
                     .tabdeal_send(
@@ -594,6 +607,7 @@ impl Trade for ExchangeClient {
                 }
                 return self.order_status(client, &order).await;
             }
+            ExchangeName::AbanTether => return self.aban_cancel(client, order).await,
             ExchangeName::Tabdeal => {
                 let sent = self
                     .tabdeal_send(
@@ -617,7 +631,7 @@ impl Trade for ExchangeClient {
 struct Reply {
     payload: Value,
     status: u16,
-    started: Instant,
+    started: std::time::Instant,
 }
 
 impl ExchangeClient {
@@ -868,7 +882,7 @@ fn nobitex_cancel_body(order: &Order) -> Value {
     }
 }
 
-fn side_word(side: OrderSide) -> &'static str {
+pub(super) fn side_word(side: OrderSide) -> &'static str {
     match side {
         OrderSide::Buy => "buy",
         OrderSide::Sell => "sell",

@@ -1,5 +1,6 @@
 //! Fetch and normalize market data from crypto exchanges.
 
+mod abantether;
 mod clients;
 mod error;
 mod helper;
@@ -17,3 +18,4 @@ pub use market_data::MarketData;
 pub use orders::{Steps, Trade, run_attempt, run_leg};
 pub use request_log::{LogBoard, LogRow};
 pub use wallet_data::WalletData;
+pub mod stream;

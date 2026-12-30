@@ -2,9 +2,9 @@
 
 ## What it does
 
-Cryptonite finds spot arbitrage across exchanges. It can extend to any number of exchanges. It currently supports Nobitex, Wallex, Bitpin, Ramzinex, and Tabdeal.
+Cryptonite finds spot arbitrage across exchanges. It can extend to any number of exchanges. It currently supports Nobitex, Wallex, Bitpin, Ramzinex, Tabdeal, and AbanTether.
 
-It watches the same market on those five exchanges. The quote is USDT or IRT. IRT books, wallets, and orders are shown in toman. Nobitex and Ramzinex speak rial on the API; Cryptonite converts those prices and balances by ten at the adapter. The window shows order books, wallet balances, arbitrage opportunities, and orders Cryptonite sent.
+It compares the selected market across supported exchanges. The quote is USDT or IRT. IRT books, wallets, and orders are shown in toman. Nobitex and Ramzinex speak rial on the API; Cryptonite converts those prices and balances by ten at the adapter. The window shows order books, wallet balances, arbitrage opportunities, and orders Cryptonite sent.
 
 An arbitrage opportunity is a buy on one exchange and a sell on another, after both trade fees. If the net percent is high enough, Cryptonite can place both legs. Dry run still updates books and opportunities, and it sends no automatic orders. While Dry run is on, Manual Exec on an opportunity can still place that pair. If the buy venue has no quote, Charge can taker-sell base there. If the sell venue has no base, Charge can taker-buy that coin there. Either fill keeps at least half the net.
 
@@ -19,12 +19,12 @@ flowchart LR
   AppTsx[App.tsx TSX UI]
   FeedMod[cryptonite-tui Feed module]
   Engine[cryptonite Rust crate]
-  Venues[Nobitex Wallex Bitpin Ramzinex and Tabdeal APIs]
+  Venues[Nobitex Wallex Bitpin Ramzinex Tabdeal and AbanTether APIs]
 
   AppTsx -->|"nsh resources and Feed calls"| FeedMod
   FeedMod -->|"nsh Signals"| AppTsx
   FeedMod --> Engine
-  Engine -->|"HTTP order books wallets orders"| Venues
+  Engine -->|"WebSocket depth and REST APIs"| Venues
 ```
 
 ## UI segments
@@ -89,7 +89,10 @@ RAMZINEX_API_KEY=
 RAMZINEX_SECRET_KEY=
 TABDEAL_API_KEY=
 TABDEAL_SECRET_KEY=
+ABANTETHER_API_KEY=
 ```
+
+Get the [AbanTether API key](https://docs.abantether.ir/#generate-token) from your account and put it in `.env.local`. The client sends the raw key in the `Authorization` header for private requests. Revoke a compromised key in account security.
 
 Start the app from the project root.
 
@@ -98,3 +101,27 @@ nsh run App.tsx --target tui
 ```
 
 The first launch builds the Rust module. The four panes then appear in the terminal. Ctrl+C quits.
+
+## Live order books
+
+The feed subscribes to the ten bases in `src/config/mod.rs` across IRT and USDT. Switching markets reuses the latest books. The opportunities pane and the execution supervisor use only the selected market. Background subscriptions never initiate orders.
+
+The exchange selector shows the current source. **WS** means both sides came from the socket. **REST** means an HTTP snapshot. **WS+REST** means one Wallex side has updated since the last HTTP snapshot. AbanTether shares a single OTC ticker request across the IRT markets.
+
+Nobitex, Wallex, Bitpin, Ramzinex and Tabdeal use public WebSockets by default. To force REST for one venue, set its value under `[market_data.sources]` in `config.toml` to `"polling"` and restart. REST also seeds quiet books and covers outages. Each streaming venue has a separate HTTP depth queue with at least 1.1 seconds between starts. The selected market has priority. The feed discards disconnected socket books, reconnects with backoff and subscribes again. WS books expire after 30 seconds without a fresh snapshot of both sides. REST-only snapshots expire after 8 seconds.
+
+Run a 50-second public depth check from the project root. It reads no wallet data and starts no execution tasks. It reports BTC/IRT prices, the number of markets receiving socket data and cache readiness when switching to ETH/IRT and back. The command exits with an error if a venue never produces both sides of BTC/IRT from its configured source.
+
+```sh
+cargo run --example depth
+```
+
+## AbanTether OTC
+
+Choose **IRT** as the quote. AbanTether shows one ask at the customer's buy price and one bid at the customer's sell price. USDT-quoted books stay empty. The list of base assets is unchanged.
+
+The quantity at each price estimates the maximum order size. It does not guarantee a fill. When available, the client divides the side's private `irt_max_trade` by its IRT price. For public estimates it divides `buy_max` or `sell_max` by `tether_price`, assuming the public caps are in USDT. The client refreshes coin metadata and side limits after 30 seconds. The OTC ticker supplies the IRT prices on every book poll.
+
+The configured fee `trade_fees.abantether = 0.4` means 0.4% per AbanTether leg. Check this estimate against your account. A limit buy sends the amount times the limit price in toman. A sell sends the base quantity. The fee estimate does not increase order size.
+
+Without a key, public prices and opportunities still work. If either wallet is unavailable, Manual Exec starts at zero. **Dry run still allows real manual orders.** Overriding zero when one exchange is unavailable can leave only one leg filled. After the 20-second window, the client requests cancellation and checks the final filled base amount. Retry resubmits that order's remaining quantity.

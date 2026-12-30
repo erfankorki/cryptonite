@@ -4,11 +4,31 @@ use config::{Config, ConfigError, File};
 use rust_decimal::Decimal;
 use serde::Deserialize;
 
-use crate::engine::domain::models::ExchangeName;
+use crate::engine::domain::models::{Coin, ExchangeName, Market};
+
+pub const DEFAULT_BASE: &str = "BTC";
+// Nobitex's /v2/options topCurrencies, excluding the quote USDT and 1K_SHIB,
+// plus tokenized oil (USOON), silver (SLVON), and copper (COPXON).
+pub const BASE_CURRENCIES: &[&str] = &[
+    DEFAULT_BASE, "ETH", "DOGE", "TRX", "ADA", "LTC", "XRP", "USOON", "SLVON", "COPXON",
+];
+pub const QUOTE: &str = "USDT";
+pub const QUOTES: &[&str] = &[QUOTE, "IRT"];
+
+pub fn monitored_markets() -> Vec<Market> {
+    BASE_CURRENCIES.iter().flat_map(|&base| {
+        QUOTES.iter().map(move |&quote| Market {
+            base: Coin { symbol: base.into() },
+            quote: Coin { symbol: quote.into() },
+        })
+    }).collect()
+}
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Settings {
     pub exchanges: ExchangeUrls,
+    #[serde(default)]
+    pub market_data: MarketDataConfig,
     pub trade_fees: TradeFees,
     pub arbitrage: Arbitrage,
     /// When true, books and opportunities still update and no orders are sent.
@@ -16,6 +36,26 @@ pub struct Settings {
     pub dryrun: bool,
     #[serde(default)]
     pub auth: ExchangeAuth,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct MarketDataConfig {
+    #[serde(default)]
+    sources: std::collections::HashMap<String, Source>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Source {
+    Websocket,
+    Polling,
+}
+
+impl MarketDataConfig {
+    pub fn websocket(&self, name: ExchangeName) -> bool {
+        name != ExchangeName::AbanTether
+            && !matches!(self.sources.get(&format!("{name:?}").to_lowercase()), Some(Source::Polling))
+    }
 }
 
 /// Secrets from `.env.local`. Empty when that variable is unset.
@@ -29,6 +69,7 @@ pub struct ExchangeAuth {
     pub ramzinex_api_key: String,
     pub ramzinex_secret_key: String,
     pub tabdeal_api_key: String,
+    pub abantether_api_key: String,
     pub tabdeal_secret_key: String,
 }
 
@@ -43,6 +84,7 @@ impl std::fmt::Debug for ExchangeAuth {
             .field("ramzinex_api_key", &presence(&self.ramzinex_api_key))
             .field("ramzinex_secret_key", &presence(&self.ramzinex_secret_key))
             .field("tabdeal_api_key", &presence(&self.tabdeal_api_key))
+            .field("abantether_api_key", &presence(&self.abantether_api_key))
             .field("tabdeal_secret_key", &presence(&self.tabdeal_secret_key))
             .finish()
     }
@@ -60,6 +102,7 @@ pub struct ExchangeUrls {
     pub ramzinex: String,
     pub ramzinex_public: String,
     pub tabdeal: String,
+    pub abantether: String,
 }
 
 impl ExchangeUrls {
@@ -70,6 +113,7 @@ impl ExchangeUrls {
             ExchangeName::Bitpin => &self.bitpin,
             ExchangeName::Ramzinex => &self.ramzinex,
             ExchangeName::Tabdeal => &self.tabdeal,
+            ExchangeName::AbanTether => &self.abantether,
         }
     }
 
@@ -89,6 +133,7 @@ pub struct TradeFees {
     pub bitpin: Decimal,
     pub ramzinex: Decimal,
     pub tabdeal: Decimal,
+    pub abantether: Decimal,
 }
 
 impl TradeFees {
@@ -99,6 +144,7 @@ impl TradeFees {
             ExchangeName::Bitpin => self.bitpin,
             ExchangeName::Ramzinex => self.ramzinex,
             ExchangeName::Tabdeal => self.tabdeal,
+            ExchangeName::AbanTether => self.abantether,
         }
     }
 }
@@ -132,6 +178,7 @@ impl ExchangeAuth {
             ramzinex_api_key: env("RAMZINEX_API_KEY"),
             ramzinex_secret_key: env("RAMZINEX_SECRET_KEY"),
             tabdeal_api_key: env("TABDEAL_API_KEY"),
+            abantether_api_key: env("ABANTETHER_API_KEY"),
             tabdeal_secret_key: env("TABDEAL_SECRET_KEY"),
         }
     }

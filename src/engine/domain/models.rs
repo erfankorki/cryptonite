@@ -10,16 +10,27 @@ pub enum ExchangeName {
     Bitpin,
     Ramzinex,
     Tabdeal,
+    AbanTether,
 }
 
 impl ExchangeName {
-    pub const ALL: [ExchangeName; 5] = [
+    pub const ALL: [ExchangeName; 6] = [
         Self::Nobitex,
         Self::Wallex,
         Self::Bitpin,
         Self::Ramzinex,
         Self::Tabdeal,
+        Self::AbanTether,
     ];
+
+    pub const COUNT: usize = Self::ALL.len();
+
+    pub fn index(self) -> usize {
+        Self::ALL
+            .iter()
+            .position(|&venue| venue == self)
+            .expect("registered exchange")
+    }
 }
 
 pub struct Exchange {

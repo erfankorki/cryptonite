@@ -12,7 +12,7 @@ use cryptonite::engine::execute::{
 };
 use cryptonite::engine::Leg;
 use cryptonite::exchange::{
-    ExchangeClient, ExchangeError, MarketData, QuotePrices, Steps, WalletData, run_attempt, run_leg,
+    ExchangeClient, ExchangeError, stream, QuotePrices, Steps, WalletData, run_attempt, run_leg,
 };
 use rust_decimal::Decimal;
 use tokio::sync::{mpsc, watch};
@@ -22,8 +22,19 @@ use crate::view::{self, ChargeTicket, ManualTicket};
 
 pub struct Update {
     pub market: Arc<Market>,
-    pub name: ExchangeName,
-    pub result: Result<OrderBook, ExchangeError>,
+    pub snapshots: [stream::Snapshot; ExchangeName::COUNT],
+}
+
+type Depth = watch::Receiver<Option<Arc<Update>>>;
+
+fn current_books(depth: &Depth, market: &Market) -> [Option<OrderBook>; ExchangeName::COUNT] {
+    let latest = depth.borrow();
+    let Some(update) = latest.as_ref().filter(|u| {
+        u.market.base.symbol == market.base.symbol && u.market.quote.symbol == market.quote.symbol
+    }) else {
+        return [const { None }; ExchangeName::COUNT];
+    };
+    std::array::from_fn(|i| update.snapshots[i].current().cloned())
 }
 
 pub struct WalletUpdate {
@@ -36,13 +47,12 @@ pub struct StatsUpdate {
     pub result: Result<QuotePrices, ExchangeError>,
 }
 
-const POLL_EVERY: Duration = Duration::from_secs(2);
 const WALLET_POLL_EVERY: Duration = Duration::from_secs(10);
 const STATS_POLL_EVERY: Duration = Duration::from_secs(8);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub struct Boards {
-    pub books: mpsc::Receiver<Update>,
+    pub books: Depth,
     pub wallets: mpsc::Receiver<WalletUpdate>,
     pub stats: mpsc::Receiver<StatsUpdate>,
     pub executions: watch::Receiver<Board>,
@@ -103,7 +113,8 @@ pub fn start(
     mut selection: watch::Receiver<Arc<Market>>,
     totals_open: watch::Receiver<bool>,
 ) -> std::io::Result<Boards> {
-    let (tx, rx) = mpsc::channel(8);
+    let (tx, rx) = watch::channel(None);
+    let book_rx_exec = rx.clone();
     let (wallet_tx, wallet_rx) = mpsc::channel(8);
     let (stats_tx, stats_rx) = mpsc::channel(8);
     let (intent_tx, intent_rx) = watch::channel(Intent::default());
@@ -124,12 +135,12 @@ pub fn start(
                     .timeout(REQUEST_TIMEOUT)
                     .build()
                     .expect("cryptonite http client");
-                let trade_settings = settings.clone();
+                let venues = Venues::new(&settings);
                 let trade_client = client.clone();
-                let (wallet_watch, wallet_rx_exec) = watch::channel([None, None, None, None, None]);
-                let (book_watch, book_rx_exec) = watch::channel([None, None, None, None, None]);
+                let (wallet_watch, wallet_rx_exec) = watch::channel([const { None }; ExchangeName::COUNT]);
                 tokio::spawn(supervise(
-                    trade_settings,
+                    settings.clone(),
+                    venues.clone(),
                     trade_client,
                     intent_rx,
                     dismiss_rx,
@@ -147,10 +158,9 @@ pub fn start(
                     tokio::spawn(async move {
                         loop {
                             let result = exchange.get_wallet_data(&client).await;
-                            if let Ok(wallet) = &result {
-                                let wallet = wallet.clone();
+                            if result.is_ok() || name == ExchangeName::AbanTether {
                                 wallet_watch.send_modify(|slots| {
-                                    slots[slot(name)] = Some(wallet);
+                                    slots[name.index()] = result.as_ref().ok().cloned();
                                 });
                             }
                             if wallet_tx
@@ -166,50 +176,35 @@ pub fn start(
                 }
                 drop(wallet_tx);
                 tokio::spawn(poll_stats(settings.clone(), client.clone(), stats_tx, totals_open));
+                let markets = cryptonite::config::monitored_markets();
+                let mut feeds = ExchangeName::ALL.map(|name| stream::subscribe(
+                    venues.get(name), client.clone(), markets.clone(), selection.clone(),
+                    settings.market_data.websocket(name),
+                ));
+                let mut tick = tokio::time::interval(Duration::from_millis(100));
+                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                 loop {
                     let market = selection.borrow_and_update().clone();
-                    book_watch.send_replace([None, None, None, None, None]);
-                    let mut polls = JoinSet::new();
-                    for name in ExchangeName::ALL {
-                        let tx = tx.clone();
-                        let client = client.clone();
-                        let market = market.clone();
-                        let selected = selection.clone();
-                        let book_watch = book_watch.clone();
-                        let exchange = ExchangeClient::from_settings(name, &settings);
-                        polls.spawn(async move {
-                            loop {
-                                let result = exchange.get_order_book(&client, &market).await;
-                                if Arc::ptr_eq(&market, &selected.borrow()) {
-                                    match &result {
-                                        Ok(book) => book_watch.send_modify(|slots| {
-                                            slots[slot(name)] = Some(book.clone());
-                                        }),
-                                        Err(_) => book_watch.send_modify(|slots| {
-                                            slots[slot(name)] = None;
-                                        }),
-                                    }
-                                }
-                                let update = Update {
-                                    market: market.clone(),
-                                    name,
-                                    result,
-                                };
-                                if tx.send(update).await.is_err() {
-                                    break;
-                                }
-                                tokio::time::sleep(POLL_EVERY).await;
-                            }
-                        });
-                    }
-
-                    tokio::select! {
-                        changed = selection.changed() => {
-                            if changed.is_err() {
+                    let index = markets.iter().position(|m| m.base.symbol == market.base.symbol
+                        && m.quote.symbol == market.quote.symbol).expect("known TUI market");
+                    let mut refresh = true;
+                    let mut expiry = None;
+                    loop {
+                        tokio::select! {
+                            changed = selection.changed() => {
+                                if changed.is_err() { return; }
                                 break;
                             }
+                            _ = tick.tick() => {
+                                if !refresh && !expiry.is_some_and(|at| tokio::time::Instant::now() >= at) && !feeds.iter().any(|f| f[index].has_changed().unwrap_or(false)) {
+                                    continue;
+                                }
+                                refresh = false;
+                                let snapshots: [_; ExchangeName::COUNT] = std::array::from_fn(|i| feeds[i][index].borrow_and_update().clone());
+                                expiry = snapshots.iter().filter_map(|s| s.expires_at()).min();
+                                tx.send_replace(Some(Arc::new(Update { market: market.clone(), snapshots })));
+                            }
                         }
-                        _ = tx.closed() => break,
                     }
                 }
             });
@@ -283,33 +278,16 @@ enum Note {
     Finished { key: PairKey, attempt: AttemptId },
 }
 
-struct Venues {
-    nobitex: Arc<ExchangeClient>,
-    wallex: Arc<ExchangeClient>,
-    bitpin: Arc<ExchangeClient>,
-    ramzinex: Arc<ExchangeClient>,
-    tabdeal: Arc<ExchangeClient>,
-}
+#[derive(Clone)]
+struct Venues([Arc<ExchangeClient>; ExchangeName::COUNT]);
 
 impl Venues {
     fn new(settings: &Settings) -> Self {
-        Self {
-            nobitex: Arc::new(ExchangeClient::from_settings(ExchangeName::Nobitex, settings)),
-            wallex: Arc::new(ExchangeClient::from_settings(ExchangeName::Wallex, settings)),
-            bitpin: Arc::new(ExchangeClient::from_settings(ExchangeName::Bitpin, settings)),
-            ramzinex: Arc::new(ExchangeClient::from_settings(ExchangeName::Ramzinex, settings)),
-            tabdeal: Arc::new(ExchangeClient::from_settings(ExchangeName::Tabdeal, settings)),
-        }
+        Self(ExchangeName::ALL.map(|name| Arc::new(ExchangeClient::from_settings(name, settings))))
     }
 
     fn get(&self, name: ExchangeName) -> Arc<ExchangeClient> {
-        match name {
-            ExchangeName::Nobitex => Arc::clone(&self.nobitex),
-            ExchangeName::Wallex => Arc::clone(&self.wallex),
-            ExchangeName::Bitpin => Arc::clone(&self.bitpin),
-            ExchangeName::Ramzinex => Arc::clone(&self.ramzinex),
-            ExchangeName::Tabdeal => Arc::clone(&self.tabdeal),
-        }
+        Arc::clone(&self.0[name.index()])
     }
 }
 
@@ -325,26 +303,32 @@ fn halted(config_dryrun: bool, halt: &watch::Receiver<bool>) -> bool {
 
 async fn supervise(
     settings: Settings,
+    venues: Venues,
     http: reqwest::Client,
     mut intents: watch::Receiver<Intent>,
     mut dismissals: mpsc::Receiver<Dismiss>,
     mut manuals: mpsc::Receiver<Manual>,
     board: watch::Sender<Board>,
     mut halt: watch::Receiver<bool>,
-    wallet_watch: watch::Receiver<[Option<Wallet>; 5]>,
-    book_watch: watch::Receiver<[Option<OrderBook>; 5]>,
+    wallet_watch: watch::Receiver<[Option<Wallet>; ExchangeName::COUNT]>,
+    book_watch: Depth,
 ) {
     let config_dryrun = settings.dryrun;
-    let venues = Venues::new(&settings);
-    let mut steps = Steps::empty();
-    let mut steps_loaded = false;
     let mut latest = Intent::default();
     let mut rows = Vec::new();
     let mut notices = Vec::new();
     let mut muted = Vec::new();
     let mut in_flight: HashMap<PairKey, AttemptId> = HashMap::new();
     let (notes_tx, mut notes_rx) = mpsc::channel(64);
-    load_steps(&http, &settings, &mut steps, &mut steps_loaded).await;
+    let steps = Steps::load(
+        &http,
+        settings.exchanges.url(ExchangeName::Wallex),
+        settings.exchanges.url(ExchangeName::Bitpin),
+        settings.exchanges.public_url(ExchangeName::Ramzinex),
+        settings.exchanges.url(ExchangeName::Tabdeal),
+    )
+    .await
+    .with_abantether(&venues.get(ExchangeName::AbanTether));
 
     loop {
         tokio::select! {
@@ -356,12 +340,10 @@ async fn supervise(
                 if halted(config_dryrun, &halt) {
                     continue;
                 }
-                if !latest.legs.is_empty() {
-                    load_steps(&http, &settings, &mut steps, &mut steps_loaded).await;
-                }
                 let wallets = wallet_watch.borrow().clone();
                 consider(
                     &latest,
+                    &book_watch,
                     &venues,
                     &http,
                     &steps,
@@ -383,12 +365,10 @@ async fn supervise(
                 if halted(config_dryrun, &halt) {
                     continue;
                 }
-                if !latest.legs.is_empty() {
-                    load_steps(&http, &settings, &mut steps, &mut steps_loaded).await;
-                }
                 let wallets = wallet_watch.borrow().clone();
                 consider(
                     &latest,
+                    &book_watch,
                     &venues,
                     &http,
                     &steps,
@@ -407,7 +387,6 @@ async fn supervise(
                 publish(&board, &rows, &notices);
             }
             Some(manual) = manuals.recv() => {
-                load_steps(&http, &settings, &mut steps, &mut steps_loaded).await;
                 let wallets = wallet_watch.borrow().clone();
                 match manual {
                     Manual::Preview { buy, sell, reply } => {
@@ -436,6 +415,7 @@ async fn supervise(
                     } => {
                         let result = execute_manual(
                             &latest,
+                            &current_books(&book_watch, &latest.market),
                             &buy,
                             &sell,
                             &amount,
@@ -472,7 +452,7 @@ async fn supervise(
                         venue,
                         reply,
                     } => {
-                        let books = book_watch.borrow().clone();
+                        let books = current_books(&book_watch, &latest.market);
                         let ticket = preview_charge(
                             &latest,
                             &buy,
@@ -492,7 +472,7 @@ async fn supervise(
                         price,
                         reply,
                     } => {
-                        let books = book_watch.borrow().clone();
+                        let books = current_books(&book_watch, &latest.market);
                         let result = execute_charge(
                             &latest,
                             &buy,
@@ -528,32 +508,13 @@ async fn supervise(
     }
 }
 
-async fn load_steps(
-    http: &reqwest::Client,
-    settings: &Settings,
-    steps: &mut Steps,
-    loaded: &mut bool,
-) {
-    if *loaded {
-        return;
-    }
-    *steps = Steps::load(
-        http,
-        settings.exchanges.url(ExchangeName::Wallex),
-        settings.exchanges.url(ExchangeName::Bitpin),
-        settings.exchanges.public_url(ExchangeName::Ramzinex),
-        settings.exchanges.url(ExchangeName::Tabdeal),
-    )
-    .await;
-    *loaded = true;
-}
-
 async fn consider(
     intent: &Intent,
+    depth: &Depth,
     venues: &Venues,
     http: &reqwest::Client,
     steps: &Steps,
-    wallets: &[Option<Wallet>; 5],
+    wallets: &[Option<Wallet>; ExchangeName::COUNT],
     in_flight: &mut HashMap<PairKey, AttemptId>,
     notices: &mut Vec<Notice>,
     muted: &[Mute],
@@ -565,14 +526,19 @@ async fn consider(
         return;
     }
     notices.retain(|notice| {
-        wallets[slot(notice.exchange)]
+        wallets[notice.exchange.index()]
             .as_ref()
             .map(|wallet| execute::coin_free(wallet, &notice.coin) <= Decimal::ZERO)
             .unwrap_or(true)
     });
     let mut chosen = Vec::new();
     let mut seen = HashSet::new();
+    let books = current_books(depth, &intent.market);
     for leg in &intent.legs {
+        if !books[leg.buy.index()].as_ref().is_some_and(|b| b.asks.iter().any(|l| l.price == leg.ask && l.quantity >= leg.amount))
+            || !books[leg.sell.index()].as_ref().is_some_and(|b| b.bids.iter().any(|l| l.price == leg.bid && l.quantity >= leg.amount)) {
+            continue;
+        }
         let key = execute::pair_key(&intent.market, leg.buy, leg.sell);
         if !seen.insert(key.clone()) || in_flight.contains_key(&key) {
             continue;
@@ -584,10 +550,10 @@ async fn consider(
         if halted(config_dryrun, halt) {
             return;
         }
-        let Some(buy_wallet) = wallets[slot(leg.buy)].as_ref() else {
+        let Some(buy_wallet) = wallets[leg.buy.index()].as_ref() else {
             continue;
         };
-        let Some(sell_wallet) = wallets[slot(leg.sell)].as_ref() else {
+        let Some(sell_wallet) = wallets[leg.sell.index()].as_ref() else {
             continue;
         };
         let buy_step = steps.get(leg.buy, &intent.market);
@@ -604,7 +570,7 @@ async fn consider(
         ) else {
             continue;
         };
-        launch_attempt(
+        if let Err(err) = launch_attempt(
             venues,
             http,
             &intent.market,
@@ -613,7 +579,9 @@ async fn consider(
             key,
             in_flight,
             notes,
-        );
+        ) {
+            cryptonite::exchange::request_log::reason(ExchangeName::AbanTether, err);
+        }
     }
 }
 
@@ -650,7 +618,7 @@ fn preview_manual(
     buy: &str,
     sell: &str,
     steps: &Steps,
-    wallets: &[Option<Wallet>; 5],
+    wallets: &[Option<Wallet>; ExchangeName::COUNT],
     fees: &TradeFees,
     notices: &mut Vec<Notice>,
     muted: &[Mute],
@@ -666,8 +634,8 @@ fn preview_manual(
     let buy_step = steps.get(leg.buy, &intent.market);
     let sell_step = steps.get(leg.sell, &intent.market);
     let amount = match (
-        wallets[slot(leg.buy)].as_ref(),
-        wallets[slot(leg.sell)].as_ref(),
+        wallets[leg.buy.index()].as_ref(),
+        wallets[leg.sell.index()].as_ref(),
     ) {
         (Some(buy_wallet), Some(sell_wallet)) => sized_amount(
             &mut leg,
@@ -706,7 +674,7 @@ fn preview_charge(
     sell: &str,
     venue: &str,
     steps: &Steps,
-    books: &[Option<OrderBook>; 5],
+    books: &[Option<OrderBook>; ExchangeName::COUNT],
     fees: &TradeFees,
 ) -> Result<ChargeTicket, String> {
     let buy_name = view::parse_exchange(buy).ok_or_else(|| format!("unknown exchange {buy}"))?;
@@ -726,7 +694,7 @@ fn preview_charge(
     } else {
         &intent.market.base.symbol
     };
-    let book = books[slot(venue_name)].as_ref();
+    let book = books[venue_name.index()].as_ref();
     let step = steps.get(venue_name, &intent.market);
     let fill = if buy_side {
         let bids = book.map(|book| book.bids.as_slice()).unwrap_or_default();
@@ -762,7 +730,7 @@ fn execute_charge(
     amount: &str,
     price: &str,
     steps: &Steps,
-    books: &[Option<OrderBook>; 5],
+    books: &[Option<OrderBook>; ExchangeName::COUNT],
     venues: &Venues,
     http: &reqwest::Client,
     in_flight: &mut HashMap<PairKey, AttemptId>,
@@ -791,7 +759,7 @@ fn execute_charge(
     if !buy_side && venue_name != leg.sell {
         return Err("venue is not in this opportunity".into());
     }
-    let book = books[slot(venue_name)]
+    let book = books[venue_name.index()]
         .as_ref()
         .ok_or_else(|| "book is not ready".to_string())?;
     let step = steps.get(venue_name, &intent.market);
@@ -821,6 +789,7 @@ fn execute_charge(
 
 fn execute_manual(
     intent: &Intent,
+    books: &[Option<OrderBook>; ExchangeName::COUNT],
     buy: &str,
     sell: &str,
     amount: &str,
@@ -841,6 +810,10 @@ fn execute_manual(
     let amount = parse_positive(amount, "amount")?;
     let ask = parse_positive(buy_price, "buy price")?;
     let bid = parse_positive(sell_price, "sell price")?;
+    if !books[buy_name.index()].as_ref().is_some_and(|b| b.asks.iter().any(|l| l.price <= ask))
+        || !books[sell_name.index()].as_ref().is_some_and(|b| b.bids.iter().any(|l| l.price >= bid)) {
+        return Err("depth unavailable or prices changed, refresh preview".into());
+    }
     let key = execute::pair_key(&intent.market, buy_name, sell_name);
     if in_flight.contains_key(&key) {
         return Err("pair is already in flight".into());
@@ -860,8 +833,7 @@ fn execute_manual(
     };
     launch_attempt(
         venues, http, &intent.market, leg, amount, key, in_flight, notes,
-    );
-    Ok(())
+    )
 }
 
 fn parse_positive(text: &str, label: &str) -> Result<Decimal, String> {
@@ -881,12 +853,14 @@ fn launch_attempt(
     key: PairKey,
     in_flight: &mut HashMap<PairKey, AttemptId>,
     notes: &mpsc::Sender<Note>,
-) {
+) -> Result<(), String> {
+    let buy_at = venues.get(leg.buy);
+    let sell_at = venues.get(leg.sell);
+    buy_at.validate_limit(market, OrderSide::Buy, amount, leg.ask).map_err(|e| e.to_string())?;
+    sell_at.validate_limit(market, OrderSide::Sell, amount, leg.bid).map_err(|e| e.to_string())?;
     let attempt = uuid_now();
     in_flight.insert(key.clone(), attempt);
     let http = http.clone();
-    let buy_at = venues.get(leg.buy);
-    let sell_at = venues.get(leg.sell);
     let market = market.clone();
     let notes = notes.clone();
     tokio::spawn(async move {
@@ -904,20 +878,11 @@ fn launch_attempt(
         let _ = forward.await;
         let _ = notes.send(Note::Finished { key, attempt }).await;
     });
+    Ok(())
 }
 
 fn uuid_now() -> AttemptId {
     AttemptId::now_v7()
-}
-
-fn slot(name: ExchangeName) -> usize {
-    match name {
-        ExchangeName::Nobitex => 0,
-        ExchangeName::Wallex => 1,
-        ExchangeName::Bitpin => 2,
-        ExchangeName::Ramzinex => 3,
-        ExchangeName::Tabdeal => 4,
-    }
 }
 
 fn remember_empty(notices: &mut Vec<Notice>, muted: &[Mute], exchange: ExchangeName, coin: String) {
@@ -951,6 +916,17 @@ fn dismiss_notice(dismiss: &Dismiss, notices: &mut Vec<Notice>, muted: &mut Vec<
     });
 }
 
+fn retry_amount(row: &ExecRow) -> Result<Decimal, String> {
+    if !matches!(row.status, OrderStatus::Cancelled | OrderStatus::Partial) {
+        return Err("order is not failed".into());
+    }
+    let remaining = row.amount - row.filled;
+    if remaining <= Decimal::ZERO {
+        return Err("nothing left to retry".into());
+    }
+    Ok(remaining)
+}
+
 fn retry_leg(
     rows: &[ExecRow],
     attempt_id: &str,
@@ -966,13 +942,7 @@ fn retry_leg(
         .iter()
         .find(|row| row.attempt_id == attempt && row.exchange == name)
         .ok_or_else(|| "order is gone".to_string())?;
-    if !matches!(row.status, OrderStatus::Cancelled | OrderStatus::Partial) {
-        return Err("order is not failed".into());
-    }
-    let remaining = row.amount - row.filled;
-    if remaining <= Decimal::ZERO {
-        return Err("nothing left to retry".into());
-    }
+    let remaining = retry_amount(row)?;
     let key = attempt_key(rows, attempt, &row.market, name);
     if in_flight.contains_key(&key) {
         return Err("pair is already in flight".into());
@@ -1067,4 +1037,89 @@ fn publish(board: &watch::Sender<Board>, rows: &[ExecRow], notices: &[Notice]) {
         rows: rows.to_vec(),
         notices: notices.to_vec(),
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cryptonite::engine::domain::models::{Coin, WalletBalance};
+
+    fn intent() -> Intent {
+        Intent {
+            market: (*crate::market("XRP".into(), "IRT".into())).clone(),
+            legs: vec![Leg {
+                buy: ExchangeName::AbanTether,
+                sell: ExchangeName::Nobitex,
+                amount: 10.into(),
+                ask: 200000.into(),
+                bid: 202000.into(),
+                net_percent: Decimal::new(5, 1),
+                gain: 10000.into(),
+            }],
+        }
+    }
+
+    fn wallet(exchange: ExchangeName, symbol: &str, amount: i32) -> Wallet {
+        Wallet {
+            exchange,
+            balances: vec![WalletBalance {
+                coin: Coin { symbol: symbol.into() },
+                amount: amount.into(),
+            }],
+        }
+    }
+
+    #[test]
+    fn missing_wallet_keeps_prices_and_zeroes_manual_ticket() {
+        let fees = TradeFees {
+            nobitex: Decimal::new(1, 1),
+            wallex: Decimal::ZERO,
+            bitpin: Decimal::ZERO,
+            ramzinex: Decimal::ZERO,
+            tabdeal: Decimal::ZERO,
+            abantether: Decimal::new(4, 1),
+        };
+        let ticket = |wallets: &[Option<Wallet>; ExchangeName::COUNT]| {
+            preview_manual(
+                &intent(), "AbanTether", "Nobitex", &Steps::empty(), wallets,
+                &fees, &mut Vec::new(), &[],
+            ).unwrap()
+        };
+        let mut wallets = [const { None }; ExchangeName::COUNT];
+        let buy = ExchangeName::AbanTether;
+        let sell = ExchangeName::Nobitex;
+        wallets[sell.index()] = Some(wallet(sell, "XRP", 8));
+        let empty = ticket(&wallets);
+        assert_eq!(empty.amount, "0");
+        assert_eq!(empty.buy_total, "0");
+        assert_eq!(empty.sell_total, "0");
+        assert_eq!(empty.buy_price, "200000");
+        assert_eq!(empty.sell_price, "202000");
+        assert_eq!(empty.fee_cost, "0.5");
+        wallets[buy.index()] = Some(wallet(buy, "IRT", 1000000));
+        assert_eq!(ticket(&wallets).amount, "5");
+        wallets[sell.index()] = None;
+        assert_eq!(ticket(&wallets).amount, "0");
+    }
+
+    #[test]
+    fn manual_retry_keeps_the_unfilled_amount_of_this_leg() {
+        let mut row = ExecRow {
+            attempt_id: uuid_now(),
+            time: String::new(),
+            exchange: ExchangeName::AbanTether,
+            market: intent().market,
+            side: OrderSide::Sell,
+            amount: 10.into(),
+            filled: 4.into(),
+            price: 200000.into(),
+            status: OrderStatus::Partial,
+        };
+        assert_eq!(retry_amount(&row).unwrap(), Decimal::from(6));
+        row.status = OrderStatus::Open;
+        assert!(retry_amount(&row).is_err());
+        row.status = OrderStatus::Cancelled;
+        row.filled = Decimal::ZERO;
+        assert_eq!(retry_amount(&row).unwrap(), Decimal::TEN);
+    }
 }

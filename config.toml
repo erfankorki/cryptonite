@@ -8,6 +8,7 @@ bitpin = "https://api.bitpin.ir/"
 ramzinex = "https://api.ramzinex.ir/exchange/api/v1.0/exchange/"
 ramzinex_public = "https://publicapi.ramzinex.ir/exchange/api/v1.0/exchange/"
 tabdeal = "https://api1.tabdeal.org/"
+abantether = "https://api.abantether.ir/"
 
 # Percent. Ceiling used when judging whether an arbitrage leg clears fees.
 [trade_fees]
@@ -16,7 +17,17 @@ wallex = 0.25
 bitpin = 0.35
 ramzinex = 0.20
 tabdeal = 0.35
+abantether = 0.4
 
 # Percent points, same units as trade_fees. A leg is shown when net >= this.
 [arbitrage]
 min_net_percent = 0.05
+
+# Use "polling" to disable streaming for an individual venue.
+[market_data.sources]
+nobitex = "websocket"
+wallex = "websocket"
+bitpin = "websocket"
+ramzinex = "websocket"
+tabdeal = "websocket"
+# AbanTether always uses the bulk OTC ticker.
