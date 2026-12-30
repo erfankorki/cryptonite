@@ -15,7 +15,7 @@ pub use clients::ExchangeClient;
 pub use error::ExchangeError;
 pub use stats::QuotePrices;
 pub use market_data::MarketData;
-pub use orders::{Steps, Trade, run_attempt, run_leg};
+pub use orders::{Steps, Trade, run_attempt, run_leg, run_charge_leg};
 pub use request_log::{LogBoard, LogRow};
 pub use wallet_data::WalletData;
 pub mod stream;

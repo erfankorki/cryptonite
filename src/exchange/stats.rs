@@ -4,6 +4,7 @@ use std::str::FromStr;
 use rust_decimal::Decimal;
 use serde_json::Value;
 
+use crate::config::BASE_CURRENCIES;
 use crate::engine::domain::models::ExchangeName;
 
 use super::clients::ExchangeClient;
@@ -115,11 +116,6 @@ async fn nobitex_quote_prices(
     Ok(finish_quotes(usdt, irt))
 }
 
-/// Cryptonite's watched bases. Tabdeal has no ticker; last trade prices these.
-const TABDEAL_PRICE_BASES: &[&str] = &[
-    "BTC", "ETH", "DOGE", "TRX", "ADA", "LTC", "XRP", "USOON", "SLVON", "COPXON",
-];
-
 async fn tabdeal_prices(
     client: &reqwest::Client,
     base: &str,
@@ -152,7 +148,7 @@ async fn tabdeal_prices(
     }
     let mut usdt = HashMap::new();
     let mut irt = HashMap::new();
-    for asset in TABDEAL_PRICE_BASES.iter().copied().chain(["USDT"]) {
+    for asset in BASE_CURRENCIES.iter().copied().chain(["USDT"]) {
         if let Some(symbol) = usdt_listed.get(asset) {
             if let Some(price) = tabdeal_last(client, base, symbol).await? {
                 usdt.insert(asset.to_string(), price);

@@ -193,23 +193,23 @@ pub async fn run_attempt(
             let deadline = bought_at.min(sold_at) + FILL_WINDOW;
             watch(http, buy_at, sell_at, &mut buy, &mut sell, deadline, updates).await;
         }
-        ((_, Ok(bought)), (_, Err(_))) => {
+        ((_, Ok(bought)), (_, Err(err))) => {
             request_log::reason(buy_at.name, "sibling place failed");
             buy = until_closed(http, buy_at, bought).await;
-            sell.status = OrderStatus::Cancelled;
+            sell.status = failed_create_status(&err, false);
             let _ = updates.send([buy, sell]).await;
         }
-        ((_, Err(_)), (_, Ok(sold))) => {
+        ((_, Err(err)), (_, Ok(sold))) => {
             request_log::reason(sell_at.name, "sibling place failed");
-            buy.status = OrderStatus::Cancelled;
+            buy.status = failed_create_status(&err, false);
             sell = until_closed(http, sell_at, sold).await;
             let _ = updates.send([buy, sell]).await;
         }
-        ((_, Err(_)), (_, Err(_))) => {
+        ((_, Err(buy_err)), (_, Err(sell_err))) => {
             request_log::reason(buy_at.name, "both places failed");
             request_log::reason(sell_at.name, "both places failed");
-            buy.status = OrderStatus::Cancelled;
-            sell.status = OrderStatus::Cancelled;
+            buy.status = failed_create_status(&buy_err, false);
+            sell.status = failed_create_status(&sell_err, false);
             let _ = updates.send([buy, sell]).await;
         }
     }
@@ -227,6 +227,22 @@ pub async fn run_leg(
     attempt_id: Uuid,
     updates: &mpsc::Sender<Order>,
 ) {
+    run_single(http, venue, market, side, amount, price, attempt_id, updates, FILL_WINDOW, false).await;
+}
+
+/// Marketable limit with a short cancellation window; not native IOC.
+pub async fn run_charge_leg(
+    http: &reqwest::Client, venue: &ExchangeClient, market: &Market, side: OrderSide,
+    amount: Decimal, price: Decimal, attempt_id: Uuid, updates: &mpsc::Sender<Order>,
+) {
+    run_single(http, venue, market, side, amount, price, attempt_id, updates, Duration::from_secs(2), true).await;
+}
+
+async fn run_single(
+    http: &reqwest::Client, venue: &ExchangeClient, market: &Market, side: OrderSide,
+    amount: Decimal, price: Decimal, attempt_id: Uuid, updates: &mpsc::Sender<Order>,
+    fill_window: Duration, charge: bool,
+) {
     let mut order = open_order(attempt_id, venue.name, market, side, amount, price);
     let _ = updates.send(order.clone()).await;
     match venue
@@ -236,16 +252,20 @@ pub async fn run_leg(
         Ok(placed) => {
             order = placed;
             let _ = updates.send(order.clone()).await;
-            let deadline = Instant::now() + FILL_WINDOW;
+            let deadline = Instant::now() + fill_window;
             while !done(order.status) && Instant::now() < deadline {
-                if let Ok(next) = venue.order_status(http, &order).await {
-                    order = next;
-                    let _ = updates.send(order.clone()).await;
+                match tokio::time::timeout_at(deadline, venue.order_status(http, &order)).await {
+                    Ok(Ok(next)) => {
+                        order = next;
+                        let _ = updates.send(order.clone()).await;
+                    }
+                    Ok(Err(_)) => {}
+                    Err(_) => break,
                 }
                 if done(order.status) {
                     break;
                 }
-                tokio::time::sleep(POLL_EVERY).await;
+                tokio::time::sleep_until((Instant::now() + POLL_EVERY).min(deadline)).await;
             }
             if !done(order.status) {
                 request_log::reason(venue.name, "fill window expired");
@@ -255,9 +275,17 @@ pub async fn run_leg(
         }
         Err(err) => {
             request_log::reason(venue.name, format!("venue reject: {err}"));
-            order.status = OrderStatus::Cancelled;
+            order.status = failed_create_status(&err, charge);
             let _ = updates.send(order).await;
         }
+    }
+}
+
+fn failed_create_status(err: &ExchangeError, charge: bool) -> OrderStatus {
+    if charge || matches!(err, ExchangeError::Http(_) | ExchangeError::Decimal(_)) {
+        OrderStatus::Uncertain
+    } else {
+        OrderStatus::Cancelled
     }
 }
 
@@ -349,13 +377,9 @@ async fn watch(
 /// after the cancel request is kept.
 async fn until_closed(http: &reqwest::Client, venue: &ExchangeClient, mut order: Order) -> Order {
     while !done(order.status) {
-        match venue.cancel_order(http, &order).await {
-            Ok(next) => order = next,
-            Err(_) => {
-                if let Ok(next) = venue.order_status(http, &order).await {
-                    order = next;
-                }
-            }
+        if let Ok(next) = venue.cancel_order(http, &order).await { order = next; }
+        if !done(order.status) {
+            if let Ok(next) = venue.order_status(http, &order).await { order = next; }
         }
         if done(order.status) {
             break;
@@ -804,8 +828,12 @@ fn open_order(
 }
 
 fn apply_fill(order: &mut Order, row: &Value, filled_key: &str, closed: bool) {
-    order.filled = decimal_field(row, filled_key);
-    order.status = settle(order.filled, order.quantity, closed);
+    let Some(filled) = row.get(filled_key).and_then(parse_decimal)
+        .filter(|&filled| filled >= order.filled && filled >= Decimal::ZERO) else {
+        return;
+    };
+    order.filled = filled;
+    order.status = settle(filled, order.quantity, closed);
 }
 
 fn settle(filled: Decimal, quantity: Decimal, closed: bool) -> OrderStatus {
@@ -899,10 +927,6 @@ fn text_field(row: &Value, key: &str) -> String {
         Some(Value::Number(number)) => number.to_string(),
         _ => String::new(),
     }
-}
-
-fn decimal_field(row: &Value, key: &str) -> Decimal {
-    row.get(key).and_then(parse_decimal).unwrap_or(Decimal::ZERO)
 }
 
 fn u32_field(row: &Value, key: &str) -> Option<u32> {
@@ -1045,4 +1069,25 @@ fn filter<'a>(row: &'a Value, kind: &str) -> Option<&'a Value> {
 
 fn decimal_places(value: Decimal) -> u32 {
     value.normalize().scale()
+}
+
+#[cfg(test)]
+mod fill_tests {
+    use super::*;
+    use crate::engine::domain::models::Coin;
+    #[test]
+    fn missing_or_regressing_cancel_fill_cannot_erase_confirmed_partial() {
+        let market = Market { base: Coin { symbol: "BTC".into() }, quote: Coin { symbol: "USDT".into() } };
+        let mut order = open_order(Uuid::nil(), ExchangeName::Wallex, &market, OrderSide::Sell, 10.into(), 100.into());
+        apply_fill(&mut order, &json!({"filled":"3"}), "filled", false);
+        apply_fill(&mut order, &json!({}), "filled", true);
+        assert_eq!(order.filled, Decimal::from(3));
+        assert_eq!(order.status, OrderStatus::Open);
+        apply_fill(&mut order, &json!({"filled":"2"}), "filled", true);
+        assert_eq!(order.filled, Decimal::from(3));
+        assert_eq!(order.status, OrderStatus::Open);
+        apply_fill(&mut order, &json!({"filled":"4"}), "filled", true);
+        assert_eq!(order.filled, Decimal::from(4));
+        assert_eq!(order.status, OrderStatus::Partial);
+    }
 }

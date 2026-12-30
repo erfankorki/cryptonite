@@ -7,10 +7,10 @@ use serde::Deserialize;
 use crate::engine::domain::models::{Coin, ExchangeName, Market};
 
 pub const DEFAULT_BASE: &str = "BTC";
-// Nobitex's /v2/options topCurrencies, excluding the quote USDT and 1K_SHIB,
-// plus tokenized oil (USOON), silver (SLVON), and copper (COPXON).
+// Watched base assets, including tokenized oil, silver, and copper.
 pub const BASE_CURRENCIES: &[&str] = &[
     DEFAULT_BASE, "ETH", "DOGE", "TRX", "ADA", "LTC", "XRP", "USOON", "SLVON", "COPXON",
+    "ZEC", "CHZ",
 ];
 pub const QUOTE: &str = "USDT";
 pub const QUOTES: &[&str] = &[QUOTE, "IRT"];
@@ -186,4 +186,21 @@ impl ExchangeAuth {
 
 fn env(name: &str) -> String {
     std::env::var(name).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_assets_are_monitored_in_both_quote_markets() {
+        let markets = monitored_markets();
+        for base in ["ZEC", "CHZ"] {
+            for quote in ["USDT", "IRT"] {
+                assert_eq!(markets.iter().filter(|market| {
+                    market.base.symbol == base && market.quote.symbol == quote
+                }).count(), 1, "{base}/{quote}");
+            }
+        }
+    }
 }

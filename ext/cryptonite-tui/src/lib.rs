@@ -1,4 +1,5 @@
 mod feed;
+mod reservations;
 mod view;
 
 use std::sync::Arc;
@@ -229,33 +230,14 @@ impl Feed {
             .map_err(|_| "charge preview timed out".to_string())?
     }
 
-    pub fn execute_charge_wallet(
-        buy: String,
-        sell: String,
-        venue: String,
-        amount: String,
-        price: String,
-        _cx: &mut ModuleCx,
-    ) -> Result<(), String> {
+    pub fn execute_charge_wallet(plan_id: String, _cx: &mut ModuleCx) -> Result<(), String> {
         let live = ensure_feed()?;
-        let halted = live.config_dryrun || *live.halt.borrow();
-        if !halted {
-            return Err("dry run is off".into());
-        }
+        if !(live.config_dryrun || *live.halt.borrow()) { return Err("dry run is off".into()); }
         let (reply, rx) = std::sync::mpsc::channel();
-        live.manual
-            .try_send(feed::Manual::ChargeExecute {
-                buy,
-                sell,
-                venue,
-                amount,
-                price,
-                reply,
-            })
-            .map_err(|err| err.to_string())?;
-        rx.recv_timeout(MANUAL_WAIT)
-            .map_err(|_| "charge execute timed out".to_string())?
+        live.manual.try_send(feed::Manual::ChargeExecute { plan_id, reply }).map_err(|err| err.to_string())?;
+        rx.recv_timeout(MANUAL_WAIT).map_err(|_| "charge execute timed out".to_string())?
     }
+
 }
 
 fn ensure_feed() -> Result<Live, String> {

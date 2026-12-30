@@ -61,6 +61,7 @@ pub enum OrderStatus {
     Filled,
     Partial,
     Cancelled,
+    Uncertain,
 }
 
 #[derive(Debug, Clone)]

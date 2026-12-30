@@ -168,20 +168,8 @@ export function Opportunities(props: {
   const sellPrice = signal("");
   const feeCost = signal("");
   const chargeOpen = signal(false);
-  const chargeBuy = signal("");
-  const chargeSell = signal("");
-  const chargeVenue = signal("");
-  const chargeSide = signal<"Buy" | "Sell">("Buy");
-  const chargeBase = signal("");
-  const chargeQuote = signal("");
-  const chargeAmount = signal("");
-  const chargeTotal = signal("");
-  const chargePrice = signal("");
-  const chargeFee = signal("");
-  const chargeCap = signal("");
-  const chargeBid = signal("");
-  const chargeDetail = signal("");
-  const chargeCan = signal(false);
+  const chargeTicket = signal<ChargeTicket | null>(null);
+  const chargeBusy = signal(false);
   const edge = () => execEdge(buyAmount(), buyPrice(), sellPrice(), feeCost());
 
   const syncFromAmount = (amountText: string) => {
@@ -202,23 +190,6 @@ export function Opportunities(props: {
     if (total === null || price === null || price === 0) return;
     syncFromAmount(decText(total / price));
     setTotal(totalText);
-  };
-
-  const syncChargeAmount = (amountText: string) => {
-    chargeAmount.set(amountText);
-    const amount = parseDec(amountText);
-    const price = parseDec(chargePrice());
-    if (amount !== null && price !== null) chargeTotal.set(decText(amount * price));
-    chargeCan.set(amount !== null && amount > 0);
-  };
-
-  const syncChargeTotal = (totalText: string) => {
-    chargeTotal.set(totalText);
-    const total = parseDec(totalText);
-    const price = parseDec(chargePrice());
-    if (total === null || price === null || price === 0) return;
-    syncChargeAmount(decText(total / price));
-    chargeTotal.set(totalText);
   };
 
   effect(() => {
@@ -265,20 +236,7 @@ export function Opportunities(props: {
     error.set("");
     try {
       const ticket: ChargeTicket = await Feed.previewChargeWallet(row.buy, row.sell, venue);
-      chargeBuy.set(ticket.buy);
-      chargeSell.set(ticket.sell);
-      chargeVenue.set(ticket.venue);
-      chargeSide.set(ticket.side === "Sell" ? "Sell" : "Buy");
-      chargeBase.set(ticket.base);
-      chargeQuote.set(ticket.quote);
-      chargeAmount.set(ticket.amount);
-      chargePrice.set(ticket.price);
-      chargeTotal.set(ticket.total);
-      chargeFee.set(ticket.fee);
-      chargeCap.set(ticket.capPercent);
-      chargeBid.set(ticket.bid);
-      chargeDetail.set(ticket.detail);
-      chargeCan.set(ticket.canExecute);
+      chargeTicket.set(ticket);
       chargeOpen.set(true);
     } catch (err) {
       error.set(String(err));
@@ -286,18 +244,18 @@ export function Opportunities(props: {
   };
 
   const executeCharge = async () => {
+    const ticket = chargeTicket();
+    if (!ticket || chargeBusy()) return;
     error.set("");
+    chargeBusy.set(true);
     try {
-      await Feed.executeChargeWallet(
-        chargeBuy(),
-        chargeSell(),
-        chargeVenue(),
-        chargeAmount(),
-        chargePrice(),
-      );
+      await Feed.executeChargeWallet(ticket.planId);
       chargeOpen.set(false);
     } catch (err) {
       error.set(String(err));
+    } finally {
+      chargeTicket.set(null);
+      chargeBusy.set(false);
     }
   };
 
@@ -443,38 +401,27 @@ export function Opportunities(props: {
             <Text class="flex-1 text-sm font-semibold text-foreground">Charge wallet</Text>
             <ActionButton label="Close" onPress={() => chargeOpen.set(false)} />
           </View>
-          <Text class="text-xs text-muted-foreground">
-            {chargeSide() === "Sell"
-              ? `Sell ${chargeBase()}/${chargeQuote()} as taker. Cap ${formatNumber(chargeCap(), 2)}% below ask ${formatNumber(chargeBid())}. Fee ${formatNumber(chargeFee(), 2)}%.`
-              : `Buy ${chargeBase()}/${chargeQuote()} as taker. Cap ${formatNumber(chargeCap(), 2)}% above bid ${formatNumber(chargeBid())}. Fee ${formatNumber(chargeFee(), 2)}%.`}
-          </Text>
-          <Text class="text-xs text-muted-foreground">{chargeDetail()}</Text>
-          <LegForm
-            title={`${chargeVenue()} ${chargeBase()}/${chargeQuote()}`}
-            side={chargeSide()}
-            amountUnit={chargeBase()}
-            quote={chargeQuote()}
-            amount={chargeAmount}
-            total={chargeTotal}
-            price={chargePrice}
-            onAmount={syncChargeAmount}
-            onTotal={syncChargeTotal}
-            onPrice={(value) => {
-              chargePrice.set(value);
-              const amount = parseDec(chargeAmount());
-              const price = parseDec(value);
-              if (amount !== null && price !== null) chargeTotal.set(decText(amount * price));
-            }}
-          />
+          <If when={chargeTicket()}>
+            {(ticket) => (
+              <View class="gap-1">
+                <Text class="text-sm font-semibold text-foreground">{ticket().venue} · {ticket().side} {ticket().base}/{ticket().quote}</Text>
+                <Text class="text-xs text-muted-foreground">{`Deficit: ${formatNumber(ticket().deficit)} ${ticket().missing} · Target arb: ${formatNumber(ticket().target)} ${ticket().base}`}</Text>
+                <Text class="text-sm text-foreground">{`Limit: ${formatNumber(ticket().amount)} ${ticket().base} @ ${formatNumber(ticket().price)} ${ticket().quote}`}</Text>
+                <Text class="text-xs text-muted-foreground">{`Worst reference cost: ${formatNumber(ticket().cost)} / ${formatNumber(ticket().budget)} ${ticket().quote} budget`}</Text>
+                <Text class="text-xs text-muted-foreground">{`Conservative wallet deltas: ${formatNumber(ticket().baseDelta)} ${ticket().base}, ${formatNumber(ticket().quoteDelta)} ${ticket().quote}`}</Text>
+                <Text class="text-xs text-muted-foreground">{`Standalone inventory conversion; no follow-up trade or profit guaranteed. Plan expires in ${ticket().expiresSeconds}s.`}</Text>
+              </View>
+            )}
+          </If>
           <If when={Boolean(error())}>
             <Text class={errorClass}>{error()}</Text>
           </If>
           <View class="items-center mt-4">
             <ActionButton
-              label="Execute"
+              label="Confirm charge"
               variant="primary"
               accessibilityLabel="Execute charge"
-              disabled={!chargeCan()}
+              disabled={!chargeTicket() || chargeBusy()}
               onPress={() => void executeCharge()}
             />
           </View>

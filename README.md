@@ -6,7 +6,7 @@ Cryptonite finds spot arbitrage across exchanges. It can extend to any number of
 
 It compares the selected market across supported exchanges. The quote is USDT or IRT. IRT books, wallets, and orders are shown in toman. Nobitex and Ramzinex speak rial on the API; Cryptonite converts those prices and balances by ten at the adapter. The window shows order books, wallet balances, arbitrage opportunities, and orders Cryptonite sent.
 
-An arbitrage opportunity is a buy on one exchange and a sell on another, after both trade fees. If the net percent is high enough, Cryptonite can place both legs. Dry run still updates books and opportunities, and it sends no automatic orders. While Dry run is on, Manual Exec on an opportunity can still place that pair. If the buy venue has no quote, Charge can taker-sell base there. If the sell venue has no base, Charge can taker-buy that coin there. Either fill keeps at least half the net.
+An arbitrage opportunity is a buy on one exchange and a sell on another, after both trade fees. If the net percent is high enough, Cryptonite can place both legs. Dry run still updates books and opportunities, and it sends no automatic orders. While Dry run is on, Manual Exec on an opportunity can still place that pair. Charge is a separate manual inventory conversion, not a third arbitrage leg. It can sell base on the buy venue or buy base on the sell venue when exactly one side lacks funding for the proposed size.
 
 ![Cryptonite console with order book, wallets, executions, and opportunities](docs/console.png)
 
@@ -51,9 +51,11 @@ flowchart TB
 
 **Wallets.** Choose an exchange. The pane lists balances, including USDT and IRT cash.
 
-**Executions.** Lists orders Cryptonite placed and their status. Cancelled and Partial rows have Retry, which places that same leg again for the unfilled amount. If a wallet has no coin for a pair, the app asks you to charge that wallet. The Dry run switch stops automatic orders for this session. Automatic orders also stop when `config.toml` has `dryrun = true`.
+**Executions.** Lists orders Cryptonite placed and their status. Cancelled and Partial arbitrage rows have Retry, which places that same leg again for the unfilled amount after checking funds. Charge rows show filled quantity and separate inventory accounting; reopen Charge to calculate any remaining deficit. If a wallet has no coin for a pair, the app asks you to charge that wallet. The Dry run switch stops automatic orders for this session. Automatic orders also stop when `config.toml` has `dryrun = true`.
 
-**Opportunities.** Lists arbitrage routes, ranked by expected gain. When Dry run is on, each row has Manual Exec. That opens the buy and sell forms for the pair, prefilled with the size auto execution would have sent. Execute places those two orders from the dialog values. Venue size rules load when the feed starts, so the first Manual Exec does not wait on those catalogs. If a venue wallet is ready and the coin that leg needs is zero, a Charge button for that exchange sits under Manual Exec. Buy-venue Charge opens a one-leg sell, prefilled by walking the cached bids. The limit is the worst bid needed, floored at half the net below the arb buy ask. Sell-venue Charge opens a one-leg buy, prefilled by walking the cached asks. The limit is the worst ask needed, capped at half the net above the arb sell bid. Execute places that one order from the dialog values after the same cap check.
+**Opportunities.** Lists arbitrage routes, ranked by expected gain. When Dry run is on, each row has Manual Exec. That opens the buy and sell forms for the pair, prefilled with the size auto execution would have sent. Execute places those two orders from the dialog values. Venue size rules load when the feed starts, so the first Manual Exec does not wait on those catalogs. Charge opens an immutable plan based on the actual wallet deficit, depth, venue steps, and conservative fee bounds; both wallets must be fresh. It rejects a plan when both sides need funding for the proposed size or the charge costs more than half the conservative incremental arbitrage gain. The budget is an opportunity-based spending ceiling, not a promise of profit. Confirmation uses a one-time plan ID bound to the market and expires after 10 seconds. Changed terms require a new preview.
+
+**Charge execution and accounting.** The app reserves both affected assets per venue across all local executions. Reservations remain until terminal order status and a wallet fetch started after completion; a partial Charge waits for its credit to appear. Charge uses a marketable limit with a two-second fill window after acceptance, then requests cancellation until terminal; this is not native IOC. An uncertain submission keeps its reservation for the session and must be checked on the exchange before restarting. No follow-up arbitrage is automatically submitted by Charge. Its execution row shows a reference-cost estimate scaled to confirmed filled size and observed wallet deltas after reconciliation, separately from arbitrage. Wallet deltas are not trade receipts and can be affected by external account activity. The app does not currently have persistent execution history or verified actual fee/average execution prices for every venue.
 
 ## Future plans
 
@@ -104,7 +106,7 @@ The first launch builds the Rust module. The four panes then appear in the termi
 
 ## Live order books
 
-The feed subscribes to the ten bases in `src/config/mod.rs` across IRT and USDT. Switching markets reuses the latest books. The opportunities pane and the execution supervisor use only the selected market. Background subscriptions never initiate orders.
+The feed subscribes to the configured bases in `src/config/mod.rs` across IRT and USDT. Switching markets reuses the latest books. The opportunities pane and the execution supervisor use only the selected market. Background subscriptions never initiate orders.
 
 The exchange selector shows the current source. **WS** means both sides came from the socket. **REST** means an HTTP snapshot. **WS+REST** means one Wallex side has updated since the last HTTP snapshot. AbanTether shares a single OTC ticker request across the IRT markets.
 

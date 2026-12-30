@@ -6,6 +6,7 @@ use crate::engine::domain::models::{ExchangeName, OrderBook, OrderBookItem};
 
 pub mod domain;
 pub mod execute;
+pub mod rebalance;
 
 /// One venue's book. Age is ignored; a stale print is still priced.
 pub struct BookSnapshot<'a> {

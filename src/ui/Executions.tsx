@@ -24,7 +24,7 @@ function sideClass(side: string) {
 
 function statusClass(status: string) {
   if (status === "Filled") return "flex-1 text-sm text-up";
-  if (status === "Cancelled") return "flex-1 text-sm text-destructive";
+  if (status === "Cancelled" || status === "Uncertain") return "flex-1 text-sm text-destructive";
   return tableCellTextClass;
 }
 
@@ -47,18 +47,24 @@ function ExecutionLine(props: {
         <Text class={tableCellTextClass}>{row().exchange}</Text>
       </TableCell>
       <TableCell class="flex-1 border-r border-border p-2">
-        <Text class={sideClass(row().side)}>{row().side}</Text>
+        <Text class={sideClass(row().side)}>{row().rebalance ? `Charge ${row().side}` : row().side}</Text>
       </TableCell>
       <TableCell class="flex-1 border-r border-border p-2">
-        <Text class={tableNumClass}>{formatNumber(row().amount)}</Text>
+        <Text class={tableNumClass}>{`${formatNumber(row().filled)} / ${formatNumber(row().amount)}`}</Text>
       </TableCell>
       <TableCell class="flex-1 border-r border-border p-2">
         <Text class={tableNumClass}>{formatNumber(row().price)}</Text>
       </TableCell>
       <TableCell class="flex-1 p-2">
-        <View class="flex-row items-center gap-2">
+        <View class="gap-1">
           <Text class={statusClass(row().status)}>{row().status}</Text>
-          <If when={failed(row().status)}>
+          <If when={row().status === "Uncertain"}>
+            <Text class="text-xs text-muted-foreground">Verify on exchange; assets reserved</Text>
+          </If>
+          <If when={row().rebalance}>
+            <Text class="text-xs text-muted-foreground">{row().accounting}</Text>
+          </If>
+          <If when={failed(row().status) && !row().rebalance}>
             <ActionButton
               label="Retry"
               size="compact"
@@ -153,7 +159,7 @@ export function Executions(props: {
                     <Text class={tableHeadTextClass}>Side</Text>
                   </TableHead>
                   <TableHead class="flex-1 border-r border-border px-2 py-1">
-                    <Text class={`${tableHeadTextClass} text-right`}>Amount</Text>
+                    <Text class={`${tableHeadTextClass} text-right`}>Filled / Amount</Text>
                   </TableHead>
                   <TableHead class="flex-1 border-r border-border px-2 py-1">
                     <Text class={`${tableHeadTextClass} text-right`}>Price</Text>

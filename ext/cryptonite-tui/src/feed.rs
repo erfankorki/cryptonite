@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,9 +10,11 @@ use cryptonite::engine::domain::models::{
 use cryptonite::engine::execute::{
     self, AttemptId, ExecRow, Intent, Notice, PairKey,
 };
-use cryptonite::engine::Leg;
+use cryptonite::engine::{Leg, rebalance::{self, ChargeQuote}};
+use crate::reservations::{self, Reservations, WalletPrint, WalletPrints};
+use tokio::time::Instant;
 use cryptonite::exchange::{
-    ExchangeClient, ExchangeError, stream, QuotePrices, Steps, WalletData, run_attempt, run_leg,
+    ExchangeClient, ExchangeError, stream, QuotePrices, Steps, WalletData, run_attempt, run_leg, run_charge_leg,
 };
 use rust_decimal::Decimal;
 use tokio::sync::{mpsc, watch};
@@ -99,11 +101,7 @@ pub enum Manual {
         reply: std::sync::mpsc::Sender<Result<ChargeTicket, String>>,
     },
     ChargeExecute {
-        buy: String,
-        sell: String,
-        venue: String,
-        amount: String,
-        price: String,
+        plan_id: String,
         reply: std::sync::mpsc::Sender<Result<(), String>>,
     },
 }
@@ -149,6 +147,7 @@ pub fn start(
                     halt_rx,
                     wallet_rx_exec,
                     book_rx_exec,
+                    selection.clone(),
                 ));
                 for name in ExchangeName::ALL {
                     let wallet_tx = wallet_tx.clone();
@@ -157,12 +156,11 @@ pub fn start(
                     let exchange = ExchangeClient::from_settings(name, &settings);
                     tokio::spawn(async move {
                         loop {
+                            let started = Instant::now();
                             let result = exchange.get_wallet_data(&client).await;
-                            if result.is_ok() || name == ExchangeName::AbanTether {
-                                wallet_watch.send_modify(|slots| {
-                                    slots[name.index()] = result.as_ref().ok().cloned();
-                                });
-                            }
+                            wallet_watch.send_modify(|slots| {
+                                slots[name.index()] = result.as_ref().ok().cloned().map(|wallet| WalletPrint { wallet, started });
+                            });
                             if wallet_tx
                                 .send(WalletUpdate { name, result })
                                 .await
@@ -310,15 +308,17 @@ async fn supervise(
     mut manuals: mpsc::Receiver<Manual>,
     board: watch::Sender<Board>,
     mut halt: watch::Receiver<bool>,
-    wallet_watch: watch::Receiver<[Option<Wallet>; ExchangeName::COUNT]>,
+    mut wallet_watch: watch::Receiver<WalletPrints>,
     book_watch: Depth,
+    selection: watch::Receiver<Arc<Market>>,
 ) {
     let config_dryrun = settings.dryrun;
     let mut latest = Intent::default();
     let mut rows = Vec::new();
     let mut notices = Vec::new();
     let mut muted = Vec::new();
-    let mut in_flight: HashMap<PairKey, AttemptId> = HashMap::new();
+    let mut in_flight = Reservations::default();
+    let mut charge_plan: Option<ChargePlan> = None;
     let (notes_tx, mut notes_rx) = mpsc::channel(64);
     let steps = Steps::load(
         &http,
@@ -337,10 +337,11 @@ async fn supervise(
                     break;
                 }
                 latest = intents.borrow_and_update().clone();
+                if charge_plan.as_ref().is_some_and(|p| !p.matches_market(&latest.market)) { charge_plan = None; }
                 if halted(config_dryrun, &halt) {
                     continue;
                 }
-                let wallets = wallet_watch.borrow().clone();
+                let wallets = reservations::fresh(&wallet_watch.borrow());
                 consider(
                     &latest,
                     &book_watch,
@@ -348,6 +349,7 @@ async fn supervise(
                     &http,
                     &steps,
                     &wallets,
+                    &settings.trade_fees,
                     &mut in_flight,
                     &mut notices,
                     &muted,
@@ -365,7 +367,7 @@ async fn supervise(
                 if halted(config_dryrun, &halt) {
                     continue;
                 }
-                let wallets = wallet_watch.borrow().clone();
+                let wallets = reservations::fresh(&wallet_watch.borrow());
                 consider(
                     &latest,
                     &book_watch,
@@ -373,6 +375,7 @@ async fn supervise(
                     &http,
                     &steps,
                     &wallets,
+                    &settings.trade_fees,
                     &mut in_flight,
                     &mut notices,
                     &muted,
@@ -382,12 +385,17 @@ async fn supervise(
                 ).await;
                 publish(&board, &rows, &notices);
             }
+            changed = wallet_watch.changed() => {
+                if changed.is_err() { break; }
+                in_flight.reconcile(&wallet_watch.borrow_and_update(), &mut rows);
+                publish(&board, &rows, &notices);
+            }
             Some(dismiss) = dismissals.recv() => {
                 dismiss_notice(&dismiss, &mut notices, &mut muted);
                 publish(&board, &rows, &notices);
             }
             Some(manual) = manuals.recv() => {
-                let wallets = wallet_watch.borrow().clone();
+                let wallets = reservations::fresh(&wallet_watch.borrow());
                 match manual {
                     Manual::Preview { buy, sell, reply } => {
                         let ticket = preview_manual(
@@ -421,6 +429,8 @@ async fn supervise(
                             &amount,
                             &buy_price,
                             &sell_price,
+                            &wallets,
+                            &settings.trade_fees,
                             &venues,
                             &http,
                             &mut in_flight,
@@ -439,6 +449,8 @@ async fn supervise(
                             &rows,
                             &attempt_id,
                             &exchange,
+                            &wallets,
+                            &settings.trade_fees,
                             &venues,
                             &http,
                             &mut in_flight,
@@ -453,53 +465,36 @@ async fn supervise(
                         reply,
                     } => {
                         let books = current_books(&book_watch, &latest.market);
-                        let ticket = preview_charge(
-                            &latest,
-                            &buy,
-                            &sell,
-                            &venue,
-                            &steps,
-                            &books,
-                            &settings.trade_fees,
-                        );
+                        charge_plan = None;
+                        let selected = selection.borrow().clone();
+                        let result = if selected.base.symbol == latest.market.base.symbol && selected.quote.symbol == latest.market.quote.symbol {
+                            plan_charge(&latest, &buy, &sell, &venue, &steps, &books,
+                                &wallets, &settings.trade_fees, &in_flight, &venues)
+                        } else { Err("market selection changed; reopen preview".into()) };
+                        let ticket = result.map(|plan| {
+                            let ticket = plan.ticket();
+                            charge_plan = Some(plan);
+                            ticket
+                        });
                         let _ = reply.send(ticket);
                     }
-                    Manual::ChargeExecute {
-                        buy,
-                        sell,
-                        venue,
-                        amount,
-                        price,
-                        reply,
-                    } => {
+                    Manual::ChargeExecute { plan_id, reply } => {
                         let books = current_books(&book_watch, &latest.market);
-                        let result = execute_charge(
-                            &latest,
-                            &buy,
-                            &sell,
-                            &venue,
-                            &amount,
-                            &price,
-                            &steps,
-                            &books,
-                            &venues,
-                            &http,
-                            &mut in_flight,
-                            &notes_tx,
-                            config_dryrun,
-                            &halt,
-                        );
+                        let result = if charge_plan.as_ref().is_some_and(|p| p.id.to_string() == plan_id && p.matches_market(&selection.borrow())) {
+                            execute_charge(charge_plan.take().unwrap(), &latest, &steps, &books, &wallets,
+                                &settings.trade_fees, &venues, &http, &mut in_flight, &notes_tx,
+                                config_dryrun, &halt)
+                        } else { Err("charge plan is missing or already used".into()) };
                         let _ = reply.send(result);
                     }
                 }
             }
             Some(note) = notes_rx.recv() => {
                 match note {
-                    Note::Orders(orders) => upsert(&mut rows, orders),
+                    Note::Orders(orders) => { upsert(&mut rows, orders); in_flight.annotate(&mut rows); },
                     Note::Finished { key, attempt } => {
-                        if in_flight.get(&key) == Some(&attempt) {
-                            in_flight.remove(&key);
-                        }
+                        in_flight.finish(&key, attempt, &rows);
+                        in_flight.reconcile(&wallet_watch.borrow(), &mut rows);
                     }
                 }
                 publish(&board, &rows, &notices);
@@ -515,7 +510,8 @@ async fn consider(
     http: &reqwest::Client,
     steps: &Steps,
     wallets: &[Option<Wallet>; ExchangeName::COUNT],
-    in_flight: &mut HashMap<PairKey, AttemptId>,
+    fees: &TradeFees,
+    in_flight: &mut Reservations,
     notices: &mut Vec<Notice>,
     muted: &[Mute],
     notes: &mpsc::Sender<Note>,
@@ -565,6 +561,7 @@ async fn consider(
             sell_wallet,
             buy_step,
             sell_step,
+            fees,
             notices,
             muted,
         ) else {
@@ -592,17 +589,21 @@ fn sized_amount(
     sell_wallet: &Wallet,
     buy_step: Option<execute::Step>,
     sell_step: Option<execute::Step>,
+    fees: &TradeFees,
     notices: &mut Vec<Notice>,
     muted: &[Mute],
 ) -> Option<Decimal> {
+    let buy_fee = rebalance::fee_rate(fees.fee(leg.buy));
+    let sell_fee = rebalance::fee_rate(fees.fee(leg.sell));
+    if !(Decimal::ZERO..Decimal::ONE).contains(&buy_fee) || !(Decimal::ZERO..Decimal::ONE).contains(&sell_fee) { return None; }
     // The order is sent at these prices, so the notional grid must use them.
-    leg.ask = execute::on_tick(leg.ask, buy_step);
+    leg.ask = execute::on_tick_up(leg.ask, buy_step);
     leg.bid = execute::on_tick(leg.bid, sell_step);
     let sized = execute::size_leg(
         leg,
         market,
-        execute::coin_free(sell_wallet, &market.base.symbol),
-        execute::coin_free(buy_wallet, &market.quote.symbol),
+        execute::coin_free(sell_wallet, &market.base.symbol) / (Decimal::ONE + sell_fee),
+        execute::coin_free(buy_wallet, &market.quote.symbol) / (Decimal::ONE + buy_fee),
     );
     if sized.amount <= Decimal::ZERO {
         for (exchange, coin) in sized.empty {
@@ -644,6 +645,7 @@ fn preview_manual(
             sell_wallet,
             buy_step,
             sell_step,
+            fees,
             notices,
             muted,
         )
@@ -668,123 +670,109 @@ fn preview_manual(
     })
 }
 
-fn preview_charge(
-    intent: &Intent,
-    buy: &str,
-    sell: &str,
-    venue: &str,
-    steps: &Steps,
-    books: &[Option<OrderBook>; ExchangeName::COUNT],
-    fees: &TradeFees,
-) -> Result<ChargeTicket, String> {
-    let buy_name = view::parse_exchange(buy).ok_or_else(|| format!("unknown exchange {buy}"))?;
-    let sell_name = view::parse_exchange(sell).ok_or_else(|| format!("unknown exchange {sell}"))?;
-    let venue_name = view::parse_exchange(venue).ok_or_else(|| format!("unknown exchange {venue}"))?;
-    let leg = intent
-        .legs
-        .iter()
-        .find(|leg| leg.buy == buy_name && leg.sell == sell_name)
-        .ok_or_else(|| "opportunity is gone".to_string())?;
-    let buy_side = venue_name == leg.buy;
-    if !buy_side && venue_name != leg.sell {
-        return Err("venue is not in this opportunity".into());
+const CHARGE_TTL: Duration = Duration::from_secs(10);
+
+struct ChargePlan {
+    id: AttemptId,
+    market: Market,
+    buy: ExchangeName,
+    sell: ExchangeName,
+    quote: ChargeQuote,
+    expires: Instant,
+}
+impl ChargePlan {
+    fn matches_market(&self, market: &Market) -> bool {
+        self.market.base.symbol == market.base.symbol && self.market.quote.symbol == market.quote.symbol
     }
-    let missing = if buy_side {
-        &intent.market.quote.symbol
-    } else {
-        &intent.market.base.symbol
-    };
-    let book = books[venue_name.index()].as_ref();
-    let step = steps.get(venue_name, &intent.market);
-    let fill = if buy_side {
-        let bids = book.map(|book| book.bids.as_slice()).unwrap_or_default();
-        execute::charge_sell(bids, leg.amount, leg.ask, leg.net_percent, step)
-    } else {
-        let asks = book.map(|book| book.asks.as_slice()).unwrap_or_default();
-        execute::charge_buy(asks, leg.amount, leg.bid, leg.net_percent, step)
-    };
-    Ok(ChargeTicket {
-        buy: format!("{:?}", leg.buy),
-        sell: format!("{:?}", leg.sell),
-        venue: format!("{venue_name:?}"),
-        side: if buy_side { "Sell" } else { "Buy" }.into(),
-        missing: missing.clone(),
-        base: intent.market.base.symbol.clone(),
-        quote: intent.market.quote.symbol.clone(),
-        amount: view::text(fill.amount),
-        price: view::text(fill.price),
-        total: view::text(fill.amount * fill.price),
-        fee: view::text(fees.fee(venue_name)),
-        cap_percent: view::text(execute::charge_cap_percent(leg.net_percent)),
-        bid: view::text(if buy_side { leg.ask } else { leg.bid }),
-        detail: fill.detail,
-        can_execute: fill.amount > Decimal::ZERO,
-    })
+    fn validate(&self, market: &Market, now: Instant) -> Result<(), String> {
+        if now >= self.expires || !self.matches_market(market) { return Err("charge plan expired or market changed; reopen preview".into()); }
+        Ok(())
+    }
+    fn ticket(&self) -> ChargeTicket {
+        let q = &self.quote;
+        ChargeTicket {
+            plan_id: self.id.to_string(),
+            venue: format!("{:?}", q.venue),
+            side: if q.side == OrderSide::Sell { "Sell" } else { "Buy" }.into(),
+            missing: if q.side == OrderSide::Sell { self.market.quote.symbol.clone() } else { self.market.base.symbol.clone() },
+            base: self.market.base.symbol.clone(),
+            quote: self.market.quote.symbol.clone(),
+            amount: view::text(q.quantity),
+            price: view::text(q.limit),
+            deficit: view::text(q.deficit),
+            target: view::text(q.target),
+            cost: view::text(q.cost),
+            budget: view::text(q.budget),
+            base_delta: view::text(q.base_delta),
+            quote_delta: view::text(q.quote_delta),
+            expires_seconds: CHARGE_TTL.as_secs().to_string(),
+        }
+    }
 }
 
-fn execute_charge(
-    intent: &Intent,
-    buy: &str,
-    sell: &str,
-    venue: &str,
-    amount: &str,
-    price: &str,
-    steps: &Steps,
-    books: &[Option<OrderBook>; ExchangeName::COUNT],
-    venues: &Venues,
-    http: &reqwest::Client,
-    in_flight: &mut HashMap<PairKey, AttemptId>,
-    notes: &mpsc::Sender<Note>,
-    config_dryrun: bool,
-    halt: &watch::Receiver<bool>,
-) -> Result<(), String> {
-    if !halted(config_dryrun, halt) {
-        return Err("dry run is off".into());
-    }
-    let buy_name = view::parse_exchange(buy).ok_or_else(|| format!("unknown exchange {buy}"))?;
-    let sell_name = view::parse_exchange(sell).ok_or_else(|| format!("unknown exchange {sell}"))?;
-    let venue_name = view::parse_exchange(venue).ok_or_else(|| format!("unknown exchange {venue}"))?;
-    let amount = parse_positive(amount, "amount")?;
-    let price = parse_positive(price, "price")?;
-    let key = execute::pair_key(&intent.market, buy_name, sell_name);
-    if in_flight.contains_key(&key) {
-        return Err("pair is already in flight".into());
-    }
-    let leg = intent
-        .legs
-        .iter()
-        .find(|leg| leg.buy == buy_name && leg.sell == sell_name)
-        .ok_or_else(|| "opportunity is gone".to_string())?;
-    let buy_side = venue_name == leg.buy;
-    if !buy_side && venue_name != leg.sell {
-        return Err("venue is not in this opportunity".into());
-    }
-    let book = books[venue_name.index()]
-        .as_ref()
-        .ok_or_else(|| "book is not ready".to_string())?;
-    let step = steps.get(venue_name, &intent.market);
-    if buy_side {
-        execute::charge_sell_ok(&book.bids, amount, price, leg.ask, leg.net_percent, step)?;
-    } else {
-        execute::charge_ok(&book.asks, amount, price, leg.bid, leg.net_percent, step)?;
-    }
-    launch_leg(
-        venues,
-        http,
-        &intent.market,
-        venue_name,
-        if buy_side {
-            OrderSide::Sell
-        } else {
-            OrderSide::Buy
-        },
-        amount,
-        price,
-        key,
-        in_flight,
-        notes,
-    );
+fn wallet_at(wallets: &reservations::Wallets, venue: ExchangeName) -> Result<&Wallet, String> {
+    wallets[venue.index()].as_ref().ok_or_else(|| format!("{venue:?} wallet unavailable or stale"))
+}
+fn check_funds(wallets: &reservations::Wallets, venue: ExchangeName, market: &Market,
+    side: OrderSide, amount: Decimal, price: Decimal, fees: &TradeFees) -> Result<(), String> {
+    let coin = if side == OrderSide::Buy { &market.quote.symbol } else { &market.base.symbol };
+    let fee = rebalance::fee_rate(fees.fee(venue));
+    if !(Decimal::ZERO..Decimal::ONE).contains(&fee) { return Err("invalid fee configuration".into()); }
+    let required = rebalance::debit(side, amount, price, fee);
+    if execute::coin_free(wallet_at(wallets, venue)?, coin) < required { return Err(format!("{venue:?} insufficient {coin} including fee reserve")); }
     Ok(())
+}
+fn plan_charge(
+    intent: &Intent, buy: &str, sell: &str, venue: &str, steps: &Steps,
+    books: &[Option<OrderBook>; ExchangeName::COUNT], wallets: &reservations::Wallets,
+    fees: &TradeFees, in_flight: &Reservations, venues: &Venues,
+) -> Result<ChargePlan, String> {
+    let buy = view::parse_exchange(buy).ok_or("unknown buy exchange")?;
+    let sell = view::parse_exchange(sell).ok_or("unknown sell exchange")?;
+    let venue = view::parse_exchange(venue).ok_or("unknown charge exchange")?;
+    let mut leg = intent.legs.iter().find(|l| l.buy == buy && l.sell == sell).cloned().ok_or("opportunity is gone")?;
+    let market = &intent.market;
+    let key = execute::pair_key(market, buy, sell);
+    in_flight.check(&key, market, &[buy, sell])?;
+    if !books[buy.index()].as_ref().is_some_and(|b| b.asks.iter().any(|l| l.price == leg.ask && l.quantity >= leg.amount))
+        || !books[sell.index()].as_ref().is_some_and(|b| b.bids.iter().any(|l| l.price == leg.bid && l.quantity >= leg.amount)) {
+        return Err("opportunity depth changed".into());
+    }
+    let buy_step = steps.get(buy, market);
+    let sell_step = steps.get(sell, market);
+    if (buy != ExchangeName::Nobitex && buy_step.is_none()) || (sell != ExchangeName::Nobitex && sell_step.is_none()) {
+        return Err("venue size rules unavailable; reload market before charging".into());
+    }
+    leg.ask = execute::on_tick_up(leg.ask, buy_step);
+    leg.bid = execute::on_tick(leg.bid, sell_step);
+    let buy_wallet = wallet_at(wallets, buy)?;
+    let sell_wallet = wallet_at(wallets, sell)?;
+    let wallet = wallet_at(wallets, venue)?;
+    let book = books[venue.index()].as_ref().ok_or("charge book unavailable")?;
+    let quote = rebalance::charge_quote(&leg, venue, book,
+        execute::coin_free(buy_wallet, &market.quote.symbol), execute::coin_free(sell_wallet, &market.base.symbol),
+        execute::coin_free(wallet, if venue == buy { &market.base.symbol } else { &market.quote.symbol }),
+        rebalance::fee_rate(fees.fee(buy)), rebalance::fee_rate(fees.fee(sell)), buy_step, sell_step)?;
+    venues.get(venue).validate_limit(market, quote.side, quote.quantity, quote.limit).map_err(|e| e.to_string())?;
+    venues.get(buy).validate_limit(market, OrderSide::Buy, quote.target, leg.ask).map_err(|e| e.to_string())?;
+    venues.get(sell).validate_limit(market, OrderSide::Sell, quote.target, leg.bid).map_err(|e| e.to_string())?;
+    Ok(ChargePlan { id: uuid_now(), market: market.clone(), buy, sell, quote, expires: Instant::now() + CHARGE_TTL })
+}
+fn execute_charge(
+    plan: ChargePlan, intent: &Intent, steps: &Steps, books: &[Option<OrderBook>; ExchangeName::COUNT],
+    wallets: &reservations::Wallets, fees: &TradeFees, venues: &Venues, http: &reqwest::Client,
+    in_flight: &mut Reservations, notes: &mpsc::Sender<Note>, config_dryrun: bool, halt: &watch::Receiver<bool>,
+) -> Result<(), String> {
+    if !halted(config_dryrun, halt) { return Err("dry run is off".into()); }
+    plan.validate(&intent.market, Instant::now())?;
+    let fresh = plan_charge(intent, &format!("{:?}", plan.buy), &format!("{:?}", plan.sell),
+        &format!("{:?}", plan.quote.venue), steps, books, wallets, fees, in_flight, venues)?;
+    if fresh.quote != plan.quote { return Err("charge terms changed; reopen preview".into()); }
+    let q = plan.quote;
+    let wallet = wallet_at(wallets, q.venue)?;
+    let key = execute::pair_key(&plan.market, plan.buy, plan.sell);
+    launch_leg(venues, http, &plan.market, q.venue, q.side, q.quantity, q.limit, key,
+        in_flight, notes, Some((q, wallet)))
 }
 
 fn execute_manual(
@@ -795,9 +783,11 @@ fn execute_manual(
     amount: &str,
     buy_price: &str,
     sell_price: &str,
+    wallets: &reservations::Wallets,
+    fees: &TradeFees,
     venues: &Venues,
     http: &reqwest::Client,
-    in_flight: &mut HashMap<PairKey, AttemptId>,
+    in_flight: &mut Reservations,
     notes: &mpsc::Sender<Note>,
     config_dryrun: bool,
     halt: &watch::Receiver<bool>,
@@ -818,6 +808,8 @@ fn execute_manual(
     if in_flight.contains_key(&key) {
         return Err("pair is already in flight".into());
     }
+    check_funds(wallets, buy_name, &intent.market, OrderSide::Buy, amount, ask, fees)?;
+    check_funds(wallets, sell_name, &intent.market, OrderSide::Sell, amount, bid, fees)?;
     let template = intent
         .legs
         .iter()
@@ -851,7 +843,7 @@ fn launch_attempt(
     leg: Leg,
     amount: Decimal,
     key: PairKey,
-    in_flight: &mut HashMap<PairKey, AttemptId>,
+    in_flight: &mut Reservations,
     notes: &mpsc::Sender<Note>,
 ) -> Result<(), String> {
     let buy_at = venues.get(leg.buy);
@@ -859,7 +851,7 @@ fn launch_attempt(
     buy_at.validate_limit(market, OrderSide::Buy, amount, leg.ask).map_err(|e| e.to_string())?;
     sell_at.validate_limit(market, OrderSide::Sell, amount, leg.bid).map_err(|e| e.to_string())?;
     let attempt = uuid_now();
-    in_flight.insert(key.clone(), attempt);
+    in_flight.reserve(key.clone(), attempt, market, &[leg.buy, leg.sell], None)?;
     let http = http.clone();
     let market = market.clone();
     let notes = notes.clone();
@@ -931,9 +923,11 @@ fn retry_leg(
     rows: &[ExecRow],
     attempt_id: &str,
     exchange: &str,
+    wallets: &reservations::Wallets,
+    fees: &TradeFees,
     venues: &Venues,
     http: &reqwest::Client,
-    in_flight: &mut HashMap<PairKey, AttemptId>,
+    in_flight: &mut Reservations,
     notes: &mpsc::Sender<Note>,
 ) -> Result<(), String> {
     let attempt = AttemptId::parse_str(attempt_id).map_err(|_| "order is gone".to_string())?;
@@ -942,7 +936,9 @@ fn retry_leg(
         .iter()
         .find(|row| row.attempt_id == attempt && row.exchange == name)
         .ok_or_else(|| "order is gone".to_string())?;
+    if row.rebalance.is_some() { return Err("reopen charge preview for remaining deficit".into()); }
     let remaining = retry_amount(row)?;
+    check_funds(wallets, name, &row.market, row.side, remaining, row.price, fees)?;
     let key = attempt_key(rows, attempt, &row.market, name);
     if in_flight.contains_key(&key) {
         return Err("pair is already in flight".into());
@@ -958,8 +954,8 @@ fn retry_leg(
         key,
         in_flight,
         notes,
-    );
-    Ok(())
+        None,
+    )
 }
 
 fn attempt_key(rows: &[ExecRow], attempt: AttemptId, market: &Market, fallback: ExchangeName) -> PairKey {
@@ -985,11 +981,14 @@ fn launch_leg(
     amount: Decimal,
     price: Decimal,
     key: PairKey,
-    in_flight: &mut HashMap<PairKey, AttemptId>,
+    in_flight: &mut Reservations,
     notes: &mpsc::Sender<Note>,
-) {
+    charge: Option<(ChargeQuote, &Wallet)>,
+) -> Result<(), String> {
     let attempt = uuid_now();
-    in_flight.insert(key.clone(), attempt);
+    venues.get(name).validate_limit(market, side, amount, price).map_err(|e| e.to_string())?;
+    let is_charge = charge.is_some();
+    in_flight.reserve(key.clone(), attempt, market, &[name], charge)?;
     let http = http.clone();
     let venue = venues.get(name);
     let market = market.clone();
@@ -1004,11 +1003,13 @@ fn launch_leg(
                 }
             }
         });
-        run_leg(&http, &venue, &market, side, amount, price, attempt, &tx).await;
+        if is_charge { run_charge_leg(&http, &venue, &market, side, amount, price, attempt, &tx).await; }
+        else { run_leg(&http, &venue, &market, side, amount, price, attempt, &tx).await; }
         drop(tx);
         let _ = forward.await;
         let _ = notes.send(Note::Finished { key, attempt }).await;
     });
+    Ok(())
 }
 
 fn upsert(rows: &mut Vec<ExecRow>, orders: Vec<Order>) {
@@ -1097,9 +1098,27 @@ mod tests {
         assert_eq!(empty.sell_price, "202000");
         assert_eq!(empty.fee_cost, "0.5");
         wallets[buy.index()] = Some(wallet(buy, "IRT", 1000000));
-        assert_eq!(ticket(&wallets).amount, "5");
+        assert_eq!(Decimal::from_str(&ticket(&wallets).amount).unwrap().round_dp(2), Decimal::new(498, 2));
         wallets[sell.index()] = None;
         assert_eq!(ticket(&wallets).amount, "0");
+    }
+
+    #[test]
+    fn charge_plan_is_bound_to_market_and_deadline() {
+        let market = intent().market;
+        let quote = ChargeQuote {
+            venue: ExchangeName::Nobitex, side: OrderSide::Buy, quantity: 1.into(), limit: 1.into(),
+            target: 1.into(), deficit: 1.into(), reference: 1.into(), cost: Decimal::ZERO,
+            budget: 1.into(), quote_delta: (-1).into(), base_delta: 1.into(),
+        };
+        let now = Instant::now();
+        let plan = ChargePlan { id: uuid_now(), market: market.clone(), buy: ExchangeName::AbanTether,
+            sell: ExchangeName::Nobitex, quote, expires: now + CHARGE_TTL };
+        assert!(plan.validate(&market, now).is_ok());
+        let mut other = market.clone();
+        other.quote.symbol = "USDT".into();
+        assert!(plan.validate(&other, now).is_err());
+        assert!(plan.validate(&market, now + CHARGE_TTL).is_err());
     }
 
     #[test]
@@ -1114,6 +1133,7 @@ mod tests {
             filled: 4.into(),
             price: 200000.into(),
             status: OrderStatus::Partial,
+            rebalance: None,
         };
         assert_eq!(retry_amount(&row).unwrap(), Decimal::from(6));
         row.status = OrderStatus::Open;

@@ -78,8 +78,7 @@ pub struct ManualTicket {
 /// One taker charge that restocks an empty venue. Every number is decimal text.
 #[derive(Clone, Debug, PartialEq, JsObject)]
 pub struct ChargeTicket {
-    pub buy: String,
-    pub sell: String,
+    pub plan_id: String,
     pub venue: String,
     pub side: String,
     pub missing: String,
@@ -87,12 +86,14 @@ pub struct ChargeTicket {
     pub quote: String,
     pub amount: String,
     pub price: String,
-    pub total: String,
-    pub fee: String,
-    pub cap_percent: String,
-    pub bid: String,
-    pub detail: String,
-    pub can_execute: bool,
+    pub deficit: String,
+    pub target: String,
+    pub cost: String,
+    pub budget: String,
+    pub base_delta: String,
+    pub quote_delta: String,
+    pub expires_seconds: String,
+
 }
 
 #[derive(Clone, Debug, PartialEq, JsObject)]
@@ -171,6 +172,9 @@ pub struct ExecutionRow {
     pub amount: String,
     pub price: String,
     pub status: String,
+    pub filled: String,
+    pub rebalance: bool,
+    pub accounting: String,
 }
 
 #[derive(Clone, Debug, PartialEq, JsObject)]
@@ -384,11 +388,18 @@ pub fn project_executions(rows: &[ExecRow]) -> Vec<ExecutionRow> {
             .into(),
             amount: text(row.amount),
             price: text(row.price),
+            filled: text(row.filled),
+            rebalance: row.rebalance.is_some(),
+            accounting: row.rebalance.as_ref().map(|r| match r.observed {
+                Some((base, quote, cost)) => format!("Wallet delta {} {}; {} {}; observed ref cost {} {}", text(base), row.market.base.symbol, text(quote), row.market.quote.symbol, text(cost), row.market.quote.symbol),
+                None => format!("Estimated filled cost ≤ {} {} (awaiting wallet)", text(r.estimated_cost), row.market.quote.symbol),
+            }).unwrap_or_default(),
             status: match row.status {
                 OrderStatus::Open => "Open",
                 OrderStatus::Filled => "Filled",
                 OrderStatus::Partial => "Partial",
                 OrderStatus::Cancelled => "Cancelled",
+                OrderStatus::Uncertain => "Uncertain",
             }
             .into(),
         })

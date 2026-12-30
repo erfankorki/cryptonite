@@ -314,6 +314,37 @@ async fn limit_volume_and_partial_fill_after_cancel() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn charge_cancels_after_short_window_and_reports_final_partial_fill() {
+    let start = tokio::time::Instant::now();
+    let canceled = std::cell::Cell::new(false);
+    request_log::MOCK.scope(Box::new(move |r| {
+        match (r.method().as_str(), r.url().path()) {
+            ("POST", "/api/v1/order_handler/orders/otc/limit") => fill("new", "0"),
+            ("GET", "/api/v1/order_handler/orders/otc/order123") => {
+                if canceled.get() { fill("canceled", "3") } else { fill("open", "2") }
+            }
+            ("POST", "/api/v1/order_handler/orders/otc/order123/cancel") => {
+                assert_eq!(start.elapsed(), Duration::from_secs(2));
+                canceled.set(true);
+                json!({"data":{"order_id":"order123"}})
+            }
+            _ => metadata(&r),
+        }
+    }), async {
+        let venue = ExchangeClient::from_settings(VENUE, &settings("fixture"));
+        let (tx, mut rx) = tokio::sync::mpsc::channel(20);
+        crate::exchange::run_charge_leg(&Client::new(), &venue, &market(), OrderSide::Buy,
+            10.into(), 200000.into(), Uuid::nil(), &tx).await;
+        drop(tx);
+        let mut last = None;
+        while let Some(order) = rx.recv().await { last = Some(order); }
+        let order = last.unwrap();
+        assert_eq!(order.status, OrderStatus::Partial);
+        assert_eq!(order.filled, 3.into());
+    }).await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn caps_refresh_independently_of_live_prices() {
     let calls = std::cell::Cell::new(0);
     let respond = move |r: Request| {
